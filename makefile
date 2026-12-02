@@ -2,9 +2,9 @@
 # Desktop compiler configuration
 # ============================================================
 
-CC ?= clang
-CFLAGS := -O3 -Wall -Wextra -Wpedantic -std=c11
-LDFLAGS :=
+CC := clang
+CFLAGS := -O3 -march=native -fopenmp -Wall -Wextra -Wpedantic -std=c11
+LDFLAGS :=  -fopenmp=libgomp
 LDLIBS := -lm -lsqlite3
 CPU_THREADS := $(shell nproc)
 MAKE_JOBS := $(shell echo $$(( $(CPU_THREADS) * 3 )))
@@ -152,6 +152,37 @@ ESP32_LDLIBS := -lm
 
 
 # ============================================================
+# Windows (MinGW-w64) cross-compilation tools
+# ============================================================
+
+WIN_CC ?= x86_64-w64-mingw32-gcc
+WIN_BUILD := build/win
+
+ifneq (,$(shell command -v ccache 2>/dev/null))
+    WIN_CC_CMD := ccache $(WIN_CC)
+else
+    WIN_CC_CMD := $(WIN_CC)
+endif
+
+WIN_CFLAGS := -O3 -Wall -Wextra -Wpedantic -std=c11 -Iwin-deps/include -D__USE_MINGW_ANSI_STDIO=1
+WIN_LDFLAGS := -static-libgcc -Lwin-deps/lib
+WIN_SQLITE_SRC ?=
+WIN_LDLIBS := -lsqlite3 -lm
+WIN_GPU_LDLIBS ?= -lOpenCL
+
+WIN_STRENGTH_TARGET     := $(WIN_BUILD)/$(STRENGTH_TARGET).exe
+WIN_GREENHOUSE_TARGET   := $(WIN_BUILD)/$(GREENHOUSE_TARGET).exe
+WIN_BRAKING_TARGET      := $(WIN_BUILD)/$(BRAKING_TARGET).exe
+WIN_BRAKING_GPU_TARGET  := $(WIN_BUILD)/$(BRAKING_GPU_TARGET).exe
+WIN_DEMO_TARGET         := $(WIN_BUILD)/$(DEMO_TARGET).exe
+WIN_SUGENO_TARGET       := $(WIN_BUILD)/$(SUGENO_TARGET).exe
+WIN_GPU_TARGET          := $(WIN_BUILD)/$(GPU_TARGET).exe
+WIN_MAMDANI_8051_TARGET := $(WIN_BUILD)/$(MAMDANI_8051_TARGET).exe
+WIN_FUZZY_NEURON_TARGET := $(WIN_BUILD)/$(FUZZY_NEURON_TARGET).exe
+WIN_FUZZY_NEURON_PLUGIN := $(WIN_BUILD)/fuzzy_model_rules.dll
+
+
+# ============================================================
 # Main targets
 # ============================================================
 
@@ -221,6 +252,12 @@ ESP32_LDLIBS := -lm
     clean-embedded-sugeno \
     clean-fuzzy-neuron \
     clean-esp32 \
+    win \
+    win-gpu \
+    win-fuzzy-neuron \
+    win-all \
+    check-win \
+    clean-win \
     help
 
 all: desktop embedded
@@ -235,7 +272,7 @@ desktop: \
     $(GPU_TARGET) \
     $(MAMDANI_8051_TARGET) \
     $(FUZZY_NEURON_TARGET) \
-    $(FUZZY_NEURON_PLUGIN)
+    $(FUZZY_NEURON_PLUGIN) 
 
 embedded: embedded-mamdani embedded-sugeno
 
@@ -255,7 +292,8 @@ $(MAMDANI_8051_OUTPUT) \
 $(MAMDANI_EMBEDDED_OUTPUT) \
 $(SUGENO_EMBEDDED_OUTPUT) \
 $(FUZZY_NEURON_OUTPUT) \
-$(ESP32_BUILD):
+$(ESP32_BUILD) \
+$(WIN_BUILD):
 	mkdir -p $@
 
 
@@ -432,6 +470,78 @@ check-esp32:
 		echo "[MISSING]  $(ESP32_SIM)"; \
 	fi
 
+# ============================================================
+# Windows (MinGW-w64) builds
+# ============================================================
+
+win: \
+    $(WIN_STRENGTH_TARGET) \
+    $(WIN_GREENHOUSE_TARGET) \
+    $(WIN_BRAKING_TARGET) \
+    $(WIN_DEMO_TARGET) \
+    $(WIN_SUGENO_TARGET) \
+    $(WIN_MAMDANI_8051_TARGET)
+
+win-gpu: \
+    $(WIN_BRAKING_GPU_TARGET) \
+    $(WIN_GPU_TARGET)
+
+win-fuzzy-neuron: \
+    $(WIN_FUZZY_NEURON_TARGET) \
+    $(WIN_FUZZY_NEURON_PLUGIN)
+
+win-all: win win-gpu win-fuzzy-neuron
+
+$(WIN_STRENGTH_TARGET): $(STRENGTH_SOURCE) fuzzy.h | $(WIN_BUILD)
+	$(WIN_CC_CMD) $(WIN_CFLAGS) $< $(WIN_SQLITE_SRC) $(WIN_LDFLAGS) -o $@ $(WIN_LDLIBS)
+	@echo "[OK] Built $@"
+
+$(WIN_GREENHOUSE_TARGET): $(GREENHOUSE_SOURCE) fuzzy.h | $(WIN_BUILD)
+	$(WIN_CC_CMD) $(WIN_CFLAGS) $< $(WIN_SQLITE_SRC) $(WIN_LDFLAGS) -o $@ $(WIN_LDLIBS)
+	@echo "[OK] Built $@"
+
+$(WIN_BRAKING_TARGET): $(BRAKING_SOURCE) fuzzy.h | $(WIN_BUILD)
+	$(WIN_CC_CMD) $(WIN_CFLAGS) $< $(WIN_SQLITE_SRC) $(WIN_LDFLAGS) -o $@ $(WIN_LDLIBS)
+	@echo "[OK] Built $@"
+
+$(WIN_DEMO_TARGET): $(DEMO_SOURCE) fuzzy.h | $(WIN_BUILD)
+	$(WIN_CC_CMD) $(WIN_CFLAGS) $< $(WIN_SQLITE_SRC) $(WIN_LDFLAGS) -o $@ $(WIN_LDLIBS)
+	@echo "[OK] Built $@"
+
+$(WIN_SUGENO_TARGET): $(SUGENO_SOURCE) fuzzy.h | $(WIN_BUILD)
+	$(WIN_CC_CMD) $(WIN_CFLAGS) -DSIMULATION $< $(WIN_SQLITE_SRC) $(WIN_LDFLAGS) -o $@ $(WIN_LDLIBS)
+	@echo "[OK] Built $@"
+
+$(WIN_MAMDANI_8051_TARGET): $(MAMDANI_8051_SOURCE) fuzzy.h | $(WIN_BUILD)
+	$(WIN_CC_CMD) $(WIN_CFLAGS) -DSIMULATION $< $(WIN_SQLITE_SRC) $(WIN_LDFLAGS) -o $@ $(WIN_LDLIBS)
+	@echo "[OK] Built $@"
+
+$(WIN_BRAKING_GPU_TARGET): $(BRAKING_GPU_SOURCE) fuzzy.h | $(WIN_BUILD)
+	$(WIN_CC_CMD) $(WIN_CFLAGS) $(GPU_CFLAGS) $< $(WIN_SQLITE_SRC) $(WIN_LDFLAGS) -o $@ $(WIN_GPU_LDLIBS) $(WIN_LDLIBS)
+	@echo "[OK] Built $@"
+
+$(WIN_GPU_TARGET): $(GPU_SOURCE) fuzzy.h | $(WIN_BUILD)
+	$(WIN_CC_CMD) $(WIN_CFLAGS) $(GPU_CFLAGS) $< $(WIN_SQLITE_SRC) $(WIN_LDFLAGS) -o $@ $(WIN_GPU_LDLIBS) $(WIN_LDLIBS)
+	@echo "[OK] Built $@"
+
+$(WIN_FUZZY_NEURON_PLUGIN): $(FUZZY_NEURON_SOURCE) fuzzy.h | $(WIN_BUILD)
+	$(WIN_CC_CMD) $(WIN_CFLAGS) $(GPU_CFLAGS) -DFUZZY_MODEL_PLUGIN_ONLY -shared $< $(WIN_SQLITE_SRC) $(WIN_LDFLAGS) -Wl,--export-all-symbols -o $@ $(WIN_GPU_LDLIBS) $(WIN_LDLIBS)
+	@echo "[OK] Built $@"
+
+$(WIN_FUZZY_NEURON_TARGET): $(FUZZY_NEURON_SOURCE) fuzzy.h $(FUZZY_NEURON_KERNEL) | $(WIN_BUILD)
+	$(WIN_CC_CMD) $(WIN_CFLAGS) $(GPU_CFLAGS) $< $(WIN_LDFLAGS) -o $@ $(WIN_GPU_LDLIBS) $(WIN_LDLIBS)
+	@echo "[OK] Built $@"
+
+check-win:
+	@if command -v $(WIN_CC) >/dev/null 2>&1; then \
+		echo "[OK]       $(WIN_CC)"; \
+	else \
+		echo "[MISSING]  $(WIN_CC)"; \
+	fi
+
+clean-win:
+	rm -rf $(WIN_BUILD)
+	@echo "Windows build outputs removed."
 
 # ============================================================
 # Desktop execution
@@ -784,8 +894,7 @@ pdf-fuzzy-neuron:
 # Cleanup
 # ============================================================
 
-clean: clean-desktop clean-embedded clean-fuzzy-neuron clean-esp32
-
+clean: clean-desktop clean-embedded clean-fuzzy-neuron clean-esp32 clean-win
 
 clean-desktop:
 	@echo ""
@@ -849,7 +958,6 @@ clean-esp32:
 	@echo "============================================================"
 	rm -rf $(ESP32_BUILD)
 	@echo "ESP32 outputs removed."
-
 
 # ============================================================
 # Dependency checks

@@ -9,6 +9,10 @@
  * for the selected device.
  */
 
+#ifndef FN_TILE
+#define FN_TILE 8u
+#endif
+
 #define FN_LOSS_MSE 0u
 #define FN_LOSS_HUBER 1u
 
@@ -1653,150 +1657,47 @@ __kernel void fn_forward_gemm_tiled(
     uint destination_count,
     uint weight_offset,
     uint bias_offset,
-    uint activation_kind,
-    __local float *input_tile,
-    __local float *weight_tile
+    uint activation_kind
 )
 {
-    size_t sample = get_global_id(0);
-    size_t destination = get_global_id(1);
-    size_t local_sample = get_local_id(0);
-    size_t local_destination = get_local_id(1);
-    size_t sample_tile_size = get_local_size(0);
-    size_t destination_tile_size = get_local_size(1);
-    size_t work_group_size =
-        sample_tile_size *
-        destination_tile_size;
-    size_t work_item_index =
-        local_sample *
-        destination_tile_size +
-        local_destination;
-    float weighted_sum = 0.0f;
+    __local float input_tile[FN_TILE][FN_TILE + 1u];
+    __local float weight_tile[FN_TILE][FN_TILE + 1u];
 
-    if (
-        sample < (size_t)sample_count &&
-        destination < (size_t)destination_count
-    )
+    uint lx = get_local_id(0);
+    uint ly = get_local_id(1);
+    uint dst = get_group_id(0) * FN_TILE + lx;
+    uint sample = get_group_id(1) * FN_TILE + ly;
+    uint w_dst = get_group_id(0) * FN_TILE + ly;
+
+    float sum = (sample < sample_count && dst < destination_count)
+        ? biases[bias_offset + dst]
+        : 0.0f;
+
+    for (uint k_base = 0u; k_base < source_count; k_base += FN_TILE)
     {
-        weighted_sum =
-            biases[
-                bias_offset +
-                destination
-            ];
-    }
-
-    for (
-        size_t source_base = 0u;
-        source_base < (size_t)source_count;
-        source_base += destination_tile_size
-    )
-    {
-        size_t remaining_sources =
-            (size_t)source_count -
-            source_base;
-
-        size_t source_tile_count =
-            remaining_sources < destination_tile_size
-                ? remaining_sources
-                : destination_tile_size;
-
-        size_t input_element_count =
-            sample_tile_size *
-            source_tile_count;
-
-        size_t weight_element_count =
-            destination_tile_size *
-            source_tile_count;
-
-        for (
-            size_t element = work_item_index;
-            element < input_element_count;
-            element += work_group_size
-        )
-        {
-            size_t tile_sample =
-                element /
-                source_tile_count;
-
-            size_t tile_source =
-                element -
-                tile_sample *
-                source_tile_count;
-
-            size_t global_sample =
-                get_group_id(0) *
-                sample_tile_size +
-                tile_sample;
-
-            input_tile[element] =
-                global_sample < (size_t)sample_count
-                    ? activations[
-                        global_sample *
-                        neuron_count +
-                        source_offset +
-                        source_base +
-                        tile_source
-                    ]
-                    : 0.0f;
-        }
-
-        for (
-            size_t element = work_item_index;
-            element < weight_element_count;
-            element += work_group_size
-        )
-        {
-            size_t tile_destination =
-                element /
-                source_tile_count;
-
-            size_t tile_source =
-                element -
-                tile_destination *
-                source_tile_count;
-
-            size_t global_destination =
-                get_group_id(1) *
-                destination_tile_size +
-                tile_destination;
-
-            weight_tile[element] =
-                global_destination <
-                (size_t)destination_count
-                    ? weights[
-                        (size_t)weight_offset +
-                        global_destination *
-                        source_count +
-                        source_base +
-                        tile_source
-                    ]
-                    : 0.0f;
-        }
+        uint k_col = k_base + lx;
+        input_tile[ly][lx] = (sample < sample_count && k_col < source_count)
+            ? activations[(size_t)sample * neuron_count + source_offset + k_col]
+            : 0.0f;
+        weight_tile[ly][lx] = (w_dst < destination_count && k_col < source_count)
+            ? weights[(size_t)weight_offset + (size_t)w_dst * source_count + k_col]
+            : 0.0f;
 
         barrier(CLK_LOCAL_MEM_FENCE);
 
-        if (sample < (size_t)sample_count && destination < (size_t)destination_count)
+        for (uint k = 0u; k < FN_TILE; ++k)
         {
-            size_t source = 0u;
-            size_t input_base = local_sample * source_tile_count;
+            sum = fma(input_tile[ly][k], weight_tile[lx][k], sum);
+        }
 
-            size_t weight_base = local_destination * source_tile_count;
-
-            for (; source + 4u <= source_tile_count; source += 4u)
-            {
-                float4 input_values = vload4(0u, input_tile + input_base + source);
-                float4 weight_values = vload4(0u, weight_tile + weight_base + source);
-                weighted_sum += dot( input_values, weight_values);
-            }
-
-            for (; source < source_tile_count; source++)
-                weighted_sum = fma(input_tile[input_base + source ], weight_tile[weight_base + source], weighted_sum);
-    }
         barrier(CLK_LOCAL_MEM_FENCE);
     }
 
-    if (sample < (size_t)sample_count && destination < (size_t)destination_count)
-        activations[ sample * neuron_count + destination_offset + destination] = fn_activate(weighted_sum, activation_kind);
+    if (sample < sample_count && dst < destination_count)
+    {
+        activations[(size_t)sample * neuron_count + destination_offset + dst] =
+            fn_activate(sum, activation_kind);
+    }
 }
 
 __kernel void fn_hidden_delta_gemm_tiled(
@@ -1810,199 +1711,50 @@ __kernel void fn_hidden_delta_gemm_tiled(
     uint next_offset,
     uint next_count,
     uint next_weight_offset,
-    uint current_activation_kind,
-    __local float *next_delta_tile,
-    __local float *transposed_weight_tile
+    uint current_activation_kind
 )
 {
-    size_t sample = get_global_id(0);
-    size_t current_neuron = get_global_id(1);
-    size_t local_sample = get_local_id(0);
-    size_t local_current_neuron = get_local_id(1);
-    size_t sample_tile_size = get_local_size(0);
-    size_t current_tile_size = get_local_size(1);
-    size_t work_group_size =
-        sample_tile_size *
-        current_tile_size;
-    size_t work_item_index =
-        local_sample *
-        current_tile_size +
-        local_current_neuron;
-    float weighted_delta_sum = 0.0f;
+    __local float delta_tile[FN_TILE][FN_TILE + 1u];
+    __local float weight_tile[FN_TILE][FN_TILE + 1u];
 
-    for (
-        size_t next_base = 0u;
-        next_base < (size_t)next_count;
-        next_base += current_tile_size
-    )
+    uint lx = get_local_id(0);
+    uint ly = get_local_id(1);
+    uint cur = get_group_id(0) * FN_TILE + lx;
+    uint sample = get_group_id(1) * FN_TILE + ly;
+
+    float sum = 0.0f;
+
+    for (uint n_base = 0u; n_base < next_count; n_base += FN_TILE)
     {
-        size_t remaining_next_neurons =
-            (size_t)next_count -
-            next_base;
+        uint n_col = n_base + lx;
+        uint n_row = n_base + ly;
 
-        size_t next_tile_count =
-            remaining_next_neurons < current_tile_size
-                ? remaining_next_neurons
-                : current_tile_size;
-
-        size_t next_delta_element_count =
-            sample_tile_size *
-            next_tile_count;
-
-        size_t weight_element_count =
-            current_tile_size *
-            next_tile_count;
-
-        for (
-            size_t element = work_item_index;
-            element < next_delta_element_count;
-            element += work_group_size
-        )
-        {
-            size_t tile_sample =
-                element /
-                next_tile_count;
-
-            size_t tile_next_neuron =
-                element -
-                tile_sample *
-                next_tile_count;
-
-            size_t global_sample =
-                get_group_id(0) *
-                sample_tile_size +
-                tile_sample;
-
-            next_delta_tile[element] =
-                global_sample < (size_t)sample_count ? deltas[     global_sample *     neuron_count +     next_offset +     next_base +     tile_next_neuron ]: 0.0f;
-        }
-
-        for (
-            size_t element = work_item_index;
-            element < weight_element_count;
-            element += work_group_size
-        )
-        {
-            size_t tile_current_neuron =
-                element /
-                next_tile_count;
-
-            size_t tile_next_neuron =
-                element -
-                tile_current_neuron *
-                next_tile_count;
-
-            size_t global_current_neuron =
-                get_group_id(1) *
-                current_tile_size +
-                tile_current_neuron;
-
-            transposed_weight_tile[element] =
-                global_current_neuron <
-                (size_t)current_count
-                    ? weights[
-                        (size_t)next_weight_offset +
-                        (
-                            next_base +
-                            tile_next_neuron
-                        ) *
-                        current_count +
-                        global_current_neuron
-                    ]
-                    : 0.0f;
-        }
+        delta_tile[ly][lx] = (sample < sample_count && n_col < next_count)
+            ? deltas[(size_t)sample * neuron_count + next_offset + n_col]
+            : 0.0f;
+        weight_tile[ly][lx] = (n_row < next_count && cur < current_count)
+            ? weights[(size_t)next_weight_offset + (size_t)n_row * current_count + cur]
+            : 0.0f;
 
         barrier(CLK_LOCAL_MEM_FENCE);
 
-        if (
-            sample < (size_t)sample_count &&
-            current_neuron < (size_t)current_count
-        )
+        for (uint k = 0u; k < FN_TILE; ++k)
         {
-
-        size_t next_neuron = 0u;
-        size_t weight_base =
-            local_current_neuron *
-            next_tile_count;
-
-        size_t delta_base =
-            local_sample *
-            next_tile_count;
-
-        for (
-            ;
-            next_neuron + 4u <= next_tile_count;
-            next_neuron += 4u
-        )
-        {
-            float4 weight_values = vload4(
-                0u,
-                transposed_weight_tile +
-                weight_base +
-                next_neuron
-            );
-
-            float4 delta_values = vload4(
-                0u,
-                next_delta_tile +
-                delta_base +
-                next_neuron
-            );
-
-            weighted_delta_sum += dot(
-                weight_values,
-                delta_values
-            );
-        }
-
-        for (
-            ;
-            next_neuron < next_tile_count;
-            next_neuron++
-        )
-        {
-            weighted_delta_sum = fma(
-                transposed_weight_tile[
-                    weight_base +
-                    next_neuron
-                ],
-                next_delta_tile[
-                    delta_base +
-                    next_neuron
-                ],
-                weighted_delta_sum
-            );
-        }
+            sum = fma(delta_tile[ly][k], weight_tile[k][lx], sum);
         }
 
         barrier(CLK_LOCAL_MEM_FENCE);
     }
 
-    if (
-        sample < (size_t)sample_count &&
-        current_neuron < (size_t)current_count
-    )
+    if (sample < sample_count && cur < current_count)
     {
-        size_t current_activation_index =
-            sample *
-            neuron_count +
-            current_offset +
-            current_neuron;
-
-        float current_activation_output =
-            activations[
-                current_activation_index
-            ];
-
-        float current_activation_derivative =
-            fn_derivative_from_output(
-                current_activation_output,
-                current_activation_kind
-            );
-
-        deltas[current_activation_index] =
-            weighted_delta_sum *
-            current_activation_derivative;
+        size_t idx = (size_t)sample * neuron_count + current_offset + cur;
+        float a = activations[idx];
+        float deriv = 1.0f;
+        if (current_activation_kind == 1u) deriv = a * (1.0f - a);
+        else if (current_activation_kind == 2u) deriv = 1.0f - a * a;
+        else if (current_activation_kind == 3u) deriv = a > 0.0f ? 1.0f : 0.0f;
+        deltas[idx] = sum * deriv;
     }
 }
 
@@ -2028,190 +1780,79 @@ __kernel void fn_layer_backward_update(
     float alpha,
     float beta1,
     float beta2,
-    float epsilon,
-    __local float *partial
+    float epsilon
 )
 {
-    size_t lane = get_local_id(0);
-    size_t local_count = get_local_size(0);
-    size_t parameter = get_group_id(0);
-    size_t weight_count =
-        (size_t)source_count *
-        destination_count;
-    size_t total_parameter_count =
-        weight_count +
-        destination_count;
-    float gradient = 0.0f;
+    __local float act_tile[FN_TILE][FN_TILE + 1u];
+    __local float del_tile[FN_TILE][FN_TILE + 1u];
 
-    if (parameter >= total_parameter_count)
+    uint lx = get_local_id(0);
+    uint ly = get_local_id(1);
+    uint src = get_group_id(0) * FN_TILE + lx;
+    uint dst = get_group_id(1) * FN_TILE + ly;
+    uint d_col = get_group_id(1) * FN_TILE + lx;
+    int do_bias = (get_group_id(0) == 0u && lx == 0u);
+
+    float w_grad = 0.0f;
+    float b_grad = 0.0f;
+
+    for (uint s_base = 0u; s_base < sample_count; s_base += FN_TILE)
     {
-        return;
-    }
+        uint s = s_base + ly;
+        act_tile[ly][lx] = (s < sample_count && src < source_count)
+            ? activations[(size_t)s * neuron_count + source_offset + src]
+            : 0.0f;
+        del_tile[ly][lx] = (s < sample_count && d_col < destination_count)
+            ? deltas[(size_t)s * neuron_count + destination_offset + d_col]
+            : 0.0f;
 
-    if (parameter < weight_count)
-    {
-        size_t destination =
-            parameter /
-            source_count;
+        barrier(CLK_LOCAL_MEM_FENCE);
 
-        size_t source =
-            parameter -
-            destination *
-            source_count;
-
-        for (
-            size_t sample = lane;
-            sample < (size_t)sample_count;
-            sample += local_count
-        )
+        for (uint k = 0u; k < FN_TILE; ++k)
         {
-            size_t activation_base =
-                sample *
-                neuron_count;
-
-            gradient = fma(
-                deltas[
-                    activation_base +
-                    destination_offset +
-                    destination
-                ],
-                activations[
-                    activation_base +
-                    source_offset +
-                    source
-                ],
-                gradient
-            );
+            float d_val = del_tile[k][ly];
+            w_grad = fma(d_val, act_tile[k][lx], w_grad);
+            if (do_bias) b_grad += d_val;
         }
-    }
-    else
-    {
-        size_t destination =
-            parameter -
-            weight_count;
 
-        for (
-            size_t sample = lane;
-            sample < (size_t)sample_count;
-            sample += local_count
-        )
-        {
-            gradient +=
-                deltas[
-                    sample *
-                    neuron_count +
-                    destination_offset +
-                    destination
-                ];
-        }
+        barrier(CLK_LOCAL_MEM_FENCE);
     }
 
-    partial[lane] = gradient;
+    float inv_samples = sample_count != 0u ? 1.0f / (float)sample_count : 0.0f;
 
-    barrier(CLK_LOCAL_MEM_FENCE);
-
-    fn_reduce_local_sum(
-        partial,
-        lane,
-        local_count
-    );
-
-    if (lane == 0u)
+    if (dst < destination_count && src < source_count)
     {
-        float mean_gradient =
-            sample_count != 0u
-                ? partial[0] /
-                    (float)sample_count
-                : 0.0f;
-
-        if (parameter < weight_count)
+        size_t index = (size_t)weight_offset + (size_t)dst * source_count + src;
+        float g = w_grad * inv_samples;
+        if (optimizer_kind == 1u)
         {
-            size_t index =
-                (size_t)weight_offset +
-                parameter;
-
-            if (optimizer_kind == 1u)
-            {
-                float moment_1 = fma(
-                    1.0f - beta1,
-                    mean_gradient,
-                    beta1 *
-                    weight_first_moment[index]
-                );
-
-                float moment_2 = fma(
-                    1.0f - beta2,
-                    mean_gradient *
-                    mean_gradient,
-                    beta2 *
-                    weight_second_moment[index]
-                );
-
-                weight_first_moment[index] =
-                    moment_1;
-
-                weight_second_moment[index] =
-                    moment_2;
-
-                weights[index] -=
-                    alpha *
-                    moment_1 /
-                    (
-                        sqrt(moment_2) +
-                        epsilon
-                    );
-            }
-            else
-            {
-                weights[index] -=
-                    learning_rate *
-                    mean_gradient;
-            }
+            float m1 = fma(1.0f - beta1, g, beta1 * weight_first_moment[index]);
+            float m2 = fma(1.0f - beta2, g * g, beta2 * weight_second_moment[index]);
+            weight_first_moment[index] = m1;
+            weight_second_moment[index] = m2;
+            weights[index] -= alpha * m1 / (sqrt(m2) + epsilon);
         }
         else
         {
-            size_t index =
-                (size_t)bias_offset +
-                parameter -
-                weight_count;
+            weights[index] -= learning_rate * g;
+        }
+    }
 
-            if (optimizer_kind == 1u)
-            {
-                float moment_1 = fma(
-                    1.0f - beta1,
-                    mean_gradient,
-                    beta1 *
-                    bias_first_moment[index]
-                );
-
-                float moment_2 = fma(
-                    1.0f - beta2,
-                    mean_gradient *
-                    mean_gradient,
-                    beta2 *
-                    bias_second_moment[index]
-                );
-
-                bias_first_moment[index] =
-                    moment_1;
-
-                bias_second_moment[index] =
-                    moment_2;
-
-                biases[index] -=
-                    alpha *
-                    moment_1 /
-                    (
-                        sqrt(moment_2) +
-                        epsilon
-                    );
-            }
-            else
-            {
-                biases[index] -=
-                    learning_rate *
-                    mean_gradient;
-            }
+    if (do_bias && dst < destination_count)
+    {
+        size_t index = (size_t)bias_offset + dst;
+        float g = b_grad * inv_samples;
+        if (optimizer_kind == 1u)
+        {
+            float m1 = fma(1.0f - beta1, g, beta1 * bias_first_moment[index]);
+            float m2 = fma(1.0f - beta2, g * g, beta2 * bias_second_moment[index]);
+            bias_first_moment[index] = m1;
+            bias_second_moment[index] = m2;
+            biases[index] -= alpha * m1 / (sqrt(m2) + epsilon);
+        }
+        else
+        {
+            biases[index] -= learning_rate * g;
         }
     }
 }

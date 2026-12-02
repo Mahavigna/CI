@@ -5465,74 +5465,91 @@ typedef struct FuzzyGpuHarness {
     cl_program program;
     cl_kernel kernel;
     cl_device_id device;
+    size_t local_size;
+    cl_ulong local_mem_size;
 } fuzzy_gpu_harness_t;
 
 static const char *fuzzy_gpu_interpolation_kernel_source =
     "__kernel void fuzzy_gpu_interpolation_kernel(\n"
-    "    __global const float *inputs,\n"
-    "    __global float *outputs,\n"
-    "    __global const float *point_coordinates,\n"
-    "    __global const float *point_memberships,\n"
+    "    __global const float *restrict inputs,\n"
+    "    __global float *restrict outputs,\n"
+    "    __global const float *restrict point_coordinates,\n"
+    "    __global const float *restrict point_memberships,\n"
     "    const uint sweep_point_count,\n"
     "    const uint dimension_count,\n"
-    "    const uint interpolation_point_count)\n"
+    "    const uint interpolation_point_count,\n"
+    "    const uint tile_points,\n"
+    "    __local float *tile_coords,\n"
+    "    __local float *tile_mems)\n"
     "{\n"
     "    const uint id = get_global_id(0);\n"
-    "\n"
-    "    if (id >= sweep_point_count) return;\n"
-    "\n"
+    "    const uint lid = get_local_id(0);\n"
+    "    const uint lsize = get_local_size(0);\n"
+    "    const int active = (id < sweep_point_count);\n"
     "    const uint input_base = id * dimension_count;\n"
+    "\n"
+    "    float my_in[16];\n"
+    "    if (active && dimension_count <= 16u) {\n"
+    "        for (uint d = 0u; d < dimension_count; ++d) {\n"
+    "            my_in[d] = inputs[input_base + d];\n"
+    "        }\n"
+    "    }\n"
     "\n"
     "    float weighted_membership = 0.0f;\n"
     "    float weight_sum = 0.0f;\n"
+    "    int exact_hit = 0;\n"
+    "    float exact_membership = 0.0f;\n"
     "\n"
-    "    for (\n"
-    "        uint point = 0u;\n"
-    "        point < interpolation_point_count;\n"
-    "        point++\n"
-    "    ) {\n"
-    "        const uint point_base = point * dimension_count;\n"
-    "        float distance_squared = 0.0f;\n"
+    "    for (uint base = 0u; base < interpolation_point_count; base += tile_points) {\n"
+    "        const uint count = min(tile_points, interpolation_point_count - base);\n"
+    "        const uint total_coords = count * dimension_count;\n"
+    "        const uint coord_offset = base * dimension_count;\n"
     "\n"
-    "        for (\n"
-    "            uint dimension = 0u;\n"
-    "            dimension < dimension_count;\n"
-    "            dimension++\n"
-    "        ) {\n"
-    "            const float difference =\n"
-    "                inputs[input_base + dimension] -\n"
-    "                point_coordinates[point_base + dimension];\n"
-    "\n"
-    "            distance_squared +=\n"
-    "                difference * difference;\n"
+    "        for (uint idx = lid; idx < total_coords; idx += lsize) {\n"
+    "            tile_coords[idx] = point_coordinates[coord_offset + idx];\n"
+    "        }\n"
+    "        for (uint idx = lid; idx < count; idx += lsize) {\n"
+    "            tile_mems[idx] = clamp(point_memberships[base + idx], 0.0f, 1.0f);\n"
     "        }\n"
     "\n"
-    "        const float membership = clamp(\n"
-    "            point_memberships[point],\n"
-    "            0.0f,\n"
-    "            1.0f\n"
-    "        );\n"
+    "        barrier(CLK_LOCAL_MEM_FENCE);\n"
     "\n"
-    "        if (distance_squared == 0.0f) {\n"
-    "            outputs[id] = membership;\n"
-    "            return;\n"
+    "        if (active && !exact_hit) {\n"
+    "            for (uint p = 0u; p < count; ++p) {\n"
+    "                const uint pbase = p * dimension_count;\n"
+    "                float dist2 = 0.0f;\n"
+    "                if (dimension_count <= 16u) {\n"
+    "                    for (uint d = 0u; d < dimension_count; ++d) {\n"
+    "                        const float diff = my_in[d] - tile_coords[pbase + d];\n"
+    "                        dist2 = fma(diff, diff, dist2);\n"
+    "                    }\n"
+    "                } else {\n"
+    "                    for (uint d = 0u; d < dimension_count; ++d) {\n"
+    "                        const float diff = inputs[input_base + d] - tile_coords[pbase + d];\n"
+    "                        dist2 = fma(diff, diff, dist2);\n"
+    "                    }\n"
+    "                }\n"
+    "\n"
+    "                if (dist2 == 0.0f) {\n"
+    "                    exact_hit = 1;\n"
+    "                    exact_membership = tile_mems[p];\n"
+    "                    break;\n"
+    "                }\n"
+    "\n"
+    "                const float w = native_recip(dist2);\n"
+    "                weighted_membership = fma(w, tile_mems[p], weighted_membership);\n"
+    "                weight_sum += w;\n"
+    "            }\n"
     "        }\n"
     "\n"
-    "        const float weight =\n"
-    "            1.0f / distance_squared;\n"
-    "\n"
-    "        weighted_membership +=\n"
-    "            weight * membership;\n"
-    "\n"
-    "        weight_sum +=\n"
-    "            weight;\n"
+    "        barrier(CLK_LOCAL_MEM_FENCE);\n"
     "    }\n"
     "\n"
-    "    outputs[id] = clamp(\n"
-    "        weighted_membership / weight_sum,\n"
-    "        0.0f,\n"
-    "        1.0f\n"
-    "    );\n"
+    "    if (active) {\n"
+    "        outputs[id] = exact_hit\n"
+    "            ? exact_membership\n"
+    "            : clamp(weighted_membership / weight_sum, 0.0f, 1.0f);\n"
+    "    }\n"
     "}\n";
 
 static const char *fuzzy_gpu_kernel_source =
@@ -5550,219 +5567,138 @@ static const char *fuzzy_gpu_kernel_source =
     "    uint output;\n"
     "} fuzzy_gpu_rule_t;\n"
 
-    "float fuzzy_gpu_shape(uint shape,float value,float4 p)\n"
+    "inline float fuzzy_gpu_shape(uint shape, float value, float4 p)\n"
     "{\n"
-    "    switch(shape){\n"
-
-    "        case 0u:{\n"
-    "            const float a=p.x;\n"
-    "            const float b=p.y;\n"
-    "            const int rising=p.z!=0.0f;\n"
-    "            if(a>=b)return 0.0f;\n"
-    "            if(value<=a)return rising?0.0f:1.0f;\n"
-    "            if(value>=b)return rising?1.0f:0.0f;\n"
-    "            const float t=(value-a)/(b-a);\n"
-    "            return rising?t:1.0f-t;\n"
+    "    switch (shape) {\n"
+    "        case 0u: {\n"
+    "            const float a = p.x, b = p.y;\n"
+    "            const int rising = (p.z != 0.0f);\n"
+    "            if (a >= b) return 0.0f;\n"
+    "            if (value <= a) return rising ? 0.0f : 1.0f;\n"
+    "            if (value >= b) return rising ? 1.0f : 0.0f;\n"
+    "            const float t = (value - a) / (b - a);\n"
+    "            return rising ? t : 1.0f - t;\n"
     "        }\n"
-
-    "        case 1u:{\n"
-    "            const float a=p.x;\n"
-    "            const float b=p.y;\n"
-    "            const float c=p.z;\n"
-    "            if(a>=b||b>=c||value<=a||value>=c)return 0.0f;\n"
-    "            if(value==b)return 1.0f;\n"
-    "            if(value<b)return(value-a)/(b-a);\n"
-    "            return(c-value)/(c-b);\n"
+    "        case 1u: {\n"
+    "            const float a = p.x, b = p.y, c = p.z;\n"
+    "            if (a >= b || b >= c || value <= a || value >= c) return 0.0f;\n"
+    "            if (value == b) return 1.0f;\n"
+    "            return value < b ? (value - a) / (b - a) : (c - value) / (c - b);\n"
     "        }\n"
-
-    "        case 2u:{\n"
-    "            const float a=p.x;\n"
-    "            const float b=p.y;\n"
-    "            const float c=p.z;\n"
-    "            const float d=p.w;\n"
-    "            if(a>=b||b>c||c>=d||value<=a||value>=d)return 0.0f;\n"
-    "            if(value>=b&&value<=c)return 1.0f;\n"
-    "            if(value<b)return(value-a)/(b-a);\n"
-    "            return(d-value)/(d-c);\n"
+    "        case 2u: {\n"
+    "            const float a = p.x, b = p.y, c = p.z, d = p.w;\n"
+    "            if (a >= b || b > c || c >= d || value <= a || value >= d) return 0.0f;\n"
+    "            if (value >= b && value <= c) return 1.0f;\n"
+    "            return value < b ? (value - a) / (b - a) : (d - value) / (d - c);\n"
     "        }\n"
-
-    "        case 3u:{\n"
-    "            const float a=p.x;\n"
-    "            const float b=p.y;\n"
-    "            const float middle=(a+b)*0.5f;\n"
-    "            float ratio;\n"
-    "            if(a>=b||value<=a)return 0.0f;\n"
-    "            if(value>=b)return 1.0f;\n"
-    "            if(value<=middle){\n"
-    "                ratio=(value-a)/(b-a);\n"
-    "                return 2.0f*ratio*ratio;\n"
-    "            }\n"
-    "            ratio=(b-value)/(b-a);\n"
-    "            return 1.0f-2.0f*ratio*ratio;\n"
+    "        case 3u: {\n"
+    "            const float a = p.x, b = p.y;\n"
+    "            if (a >= b || value <= a) return 0.0f;\n"
+    "            if (value >= b) return 1.0f;\n"
+    "            if (value <= (a + b) * 0.5f) { const float r = (value - a) / (b - a); return 2.0f * r * r; }\n"
+    "            const float r = (b - value) / (b - a);\n"
+    "            return 1.0f - 2.0f * r * r;\n"
     "        }\n"
-
-    "        case 4u:{\n"
-    "            const float a=p.x;\n"
-    "            const float b=p.y;\n"
-    "            const float middle=(a+b)*0.5f;\n"
-    "            float ratio;\n"
-    "            if(a>=b||value>=b)return 0.0f;\n"
-    "            if(value<=a)return 1.0f;\n"
-    "            if(value<=middle){\n"
-    "                ratio=(value-a)/(b-a);\n"
-    "                return 1.0f-2.0f*ratio*ratio;\n"
-    "            }\n"
-    "            ratio=(b-value)/(b-a);\n"
-    "            return 2.0f*ratio*ratio;\n"
+    "        case 4u: {\n"
+    "            const float a = p.x, b = p.y;\n"
+    "            if (a >= b || value >= b) return 0.0f;\n"
+    "            if (value <= a) return 1.0f;\n"
+    "            if (value <= (a + b) * 0.5f) { const float r = (value - a) / (b - a); return 1.0f - 2.0f * r * r; }\n"
+    "            const float r = (b - value) / (b - a);\n"
+    "            return 2.0f * r * r;\n"
     "        }\n"
-
-    "        case 5u:{\n"
-    "            const float mean=p.x;\n"
-    "            const float deviation=p.y;\n"
-    "            if(deviation<=0.0f)return 0.0f;\n"
-    "            const float difference=value-mean;\n"
-    "            return exp(-(difference*difference)/(2.0f*deviation*deviation));\n"
+    "        case 5u: {\n"
+    "            const float mean = p.x, dev = p.y;\n"
+    "            if (dev <= 0.0f) return 0.0f;\n"
+    "            const float diff = (value - mean) / dev;\n"
+    "            return native_exp(-0.5f * diff * diff);\n"
     "        }\n"
-
-    "        case 6u:{\n"
-    "            const float width=p.x;\n"
-    "            const float slope=p.y;\n"
-    "            const float centre=p.z;\n"
-    "            if(width==0.0f)return 0.0f;\n"
-    "            const float normalized=fabs((value-centre)/(width*0.5f));\n"
-    "            return 1.0f/(1.0f+pow(normalized,2.0f*slope));\n"
+    "        case 6u: {\n"
+    "            const float width = p.x, slope = p.y, centre = p.z;\n"
+    "            if (width == 0.0f) return 0.0f;\n"
+    "            const float norm = fabs((value - centre) / (width * 0.5f));\n"
+    "            return 1.0f / (1.0f + pow(norm, 2.0f * slope));\n"
     "        }\n"
-
     "        case 7u:\n"
-    "            return 1.0f/(1.0f+exp(-p.x*(value-p.y)));\n"
-
-    "        case 8u:{\n"
-    "            const float a=p.x;\n"
-    "            const float b=p.y;\n"
-    "            const float c=p.z;\n"
-    "            const float d=p.w;\n"
-    "            float middle;\n"
-    "            float ratio;\n"
-    "            if(a>=b||b>c||c>=d||value<=a||value>=d)return 0.0f;\n"
-    "            if(value>=b&&value<=c)return 1.0f;\n"
-    "            if(value<b){\n"
-    "                middle=(a+b)*0.5f;\n"
-    "                if(value<=middle){\n"
-    "                    ratio=(value-a)/(b-a);\n"
-    "                    return 2.0f*ratio*ratio;\n"
-    "                }\n"
-    "                ratio=(b-value)/(b-a);\n"
-    "                return 1.0f-2.0f*ratio*ratio;\n"
+    "            return 1.0f / (1.0f + native_exp(-p.x * (value - p.y)));\n"
+    "        case 8u: {\n"
+    "            const float a = p.x, b = p.y, c = p.z, d = p.w;\n"
+    "            if (a >= b || b > c || c >= d || value <= a || value >= d) return 0.0f;\n"
+    "            if (value >= b && value <= c) return 1.0f;\n"
+    "            if (value < b) {\n"
+    "                if (value <= (a + b) * 0.5f) { const float r = (value - a) / (b - a); return 2.0f * r * r; }\n"
+    "                const float r = (b - value) / (b - a); return 1.0f - 2.0f * r * r;\n"
     "            }\n"
-    "            middle=(c+d)*0.5f;\n"
-    "            if(value<=middle){\n"
-    "                ratio=(value-c)/(d-c);\n"
-    "                return 1.0f-2.0f*ratio*ratio;\n"
-    "            }\n"
-    "            ratio=(d-value)/(d-c);\n"
-    "            return 2.0f*ratio*ratio;\n"
+    "            if (value <= (c + d) * 0.5f) { const float r = (value - c) / (d - c); return 1.0f - 2.0f * r * r; }\n"
+    "            const float r = (d - value) / (d - c); return 2.0f * r * r;\n"
     "        }\n"
-
-    "        case 9u:{\n"
-    "            const float first=1.0f/(1.0f+exp(-p.x*(value-p.y)));\n"
-    "            const float second=1.0f/(1.0f+exp(-p.z*(value-p.w)));\n"
-    "            return first-second;\n"
+    "        case 9u:\n"
+    "            return 1.0f / (1.0f + native_exp(-p.x * (value - p.y))) - 1.0f / (1.0f + native_exp(-p.z * (value - p.w)));\n"
+    "        case 10u:\n"
+    "            return (1.0f / (1.0f + native_exp(-p.x * (value - p.y)))) * (1.0f / (1.0f + native_exp(-p.z * (value - p.w))));\n"
+    "        case 11u: {\n"
+    "            const float m1 = p.x, d1 = p.y, m2 = p.z, d2 = p.w;\n"
+    "            if (d1 <= 0.0f || d2 <= 0.0f || m1 > m2) return 0.0f;\n"
+    "            if (value < m1) { const float diff = (value - m1) / d1; return native_exp(-0.5f * diff * diff); }\n"
+    "            if (value <= m2) return 1.0f;\n"
+    "            const float diff = (value - m2) / d2;\n"
+    "            return native_exp(-0.5f * diff * diff);\n"
     "        }\n"
-
-    "        case 10u:{\n"
-    "            const float first=1.0f/(1.0f+exp(-p.x*(value-p.y)));\n"
-    "            const float second=1.0f/(1.0f+exp(-p.z*(value-p.w)));\n"
-    "            return first*second;\n"
+    "        case 12u: {\n"
+    "            const float a = p.x, b = p.y, c = p.z;\n"
+    "            if (a >= b || b >= c || value <= a || value >= c) return 0.0f;\n"
+    "            return value <= b ? (value - a) / (b - a) : (c - value) / (c - b);\n"
     "        }\n"
-
-    "        case 11u:{\n"
-    "            const float mean1=p.x;\n"
-    "            const float deviation1=p.y;\n"
-    "            const float mean2=p.z;\n"
-    "            const float deviation2=p.w;\n"
-    "            float difference;\n"
-    "            if(deviation1<=0.0f||deviation2<=0.0f||mean1>mean2)return 0.0f;\n"
-    "            if(value<mean1){\n"
-    "                difference=value-mean1;\n"
-    "                return exp(-(difference*difference)/(2.0f*deviation1*deviation1));\n"
-    "            }\n"
-    "            if(value<=mean2)return 1.0f;\n"
-    "            difference=value-mean2;\n"
-    "            return exp(-(difference*difference)/(2.0f*deviation2*deviation2));\n"
-    "        }\n"
-
-    "        case 12u:{\n"
-    "            const float a=p.x;\n"
-    "            const float b=p.y;\n"
-    "            const float c=p.z;\n"
-    "            if(a>=b||b>=c||value<=a||value>=c)return 0.0f;\n"
-    "            if(value<=b)return(value-a)/(b-a);\n"
-    "            return(c-value)/(c-b);\n"
-    "        }\n"
-
     "        default:\n"
     "            return 0.0f;\n"
     "    }\n"
     "}\n"
 
-    "float fuzzy_gpu_membership(fuzzy_gpu_variable_t variable,float value)\n"
+    "inline float fuzzy_gpu_membership(fuzzy_gpu_variable_t variable, float value)\n"
     "{\n"
-    "    const float membership=fuzzy_gpu_shape(\n"
-    "        variable.shape,\n"
-    "        value,\n"
-    "        vload4(0,variable.parameters)\n"
-    "    );\n"
-    "    const float hedge=variable.hedge>0.0f\n"
-    "        ? variable.hedge\n"
-    "        : 1.0f;\n"
-    "    return pow(clamp(membership,0.0f,1.0f),hedge);\n"
+    "    const float m = clamp(fuzzy_gpu_shape(variable.shape, value, vload4(0, variable.parameters)), 0.0f, 1.0f);\n"
+    "    const float hedge = (variable.hedge > 0.0f) ? variable.hedge : 1.0f;\n"
+    "    return (hedge == 1.0f) ? m : pow(m, hedge);\n"
     "}\n"
 
-    "float fuzzy_gpu_and(uint method,float left,float right)\n"
+    "inline float fuzzy_gpu_and(uint method, float left, float right)\n"
     "{\n"
-    "    switch(method){\n"
-    "        case 1u:return left*right;\n"
-    "        case 2u:return fmax(0.0f,left+right-1.0f);\n"
-    "        default:return fmin(left,right);\n"
-    "    }\n"
+    "    if (method == 1u) return left * right;\n"
+    "    if (method == 2u) return fmax(0.0f, left + right - 1.0f);\n"
+    "    return fmin(left, right);\n"
     "}\n"
 
-    "float fuzzy_gpu_or(uint method,float left,float right)\n"
+    "inline float fuzzy_gpu_or(uint method, float left, float right)\n"
     "{\n"
-    "    switch(method){\n"
-    "        case 1u:return left+right-left*right;\n"
-    "        case 2u:return fmin(1.0f,left+right);\n"
-    "        default:return fmax(left,right);\n"
-    "    }\n"
+    "    if (method == 1u) return left + right - left * right;\n"
+    "    if (method == 2u) return fmin(1.0f, left + right);\n"
+    "    return fmax(left, right);\n"
     "}\n"
 
-    "float fuzzy_gpu_implication(uint method,float activation,float membership)\n"
+    "inline float fuzzy_gpu_implication(uint method, float activation, float membership)\n"
     "{\n"
-    "    return method==1u\n"
-    "        ? activation*membership\n"
-    "        : fmin(activation,membership);\n"
+    "    return (method == 1u) ? (activation * membership) : fmin(activation, membership);\n"
     "}\n"
 
-    "float fuzzy_gpu_aggregation(uint method,float aggregate,float implied)\n"
+    "inline float fuzzy_gpu_aggregation(uint method, float aggregate, float implied)\n"
     "{\n"
-    "    switch(method){\n"
-    "        case 1u:return aggregate+implied-aggregate*implied;\n"
-    "        case 2u:return fmin(1.0f,aggregate+implied);\n"
-    "        default:return fmax(aggregate,implied);\n"
-    "    }\n"
+    "    if (method == 1u) return aggregate + implied - aggregate * implied;\n"
+    "    if (method == 2u) return fmin(1.0f, aggregate + implied);\n"
+    "    return fmax(aggregate, implied);\n"
     "}\n"
 
     "__kernel void fuzzy_gpu_sweep_kernel(\n"
-    "    __global const float *inputs,\n"
-    "    __global float *results,\n"
-    "    __global const fuzzy_gpu_variable_t *variables,\n"
-    "    __global const fuzzy_gpu_variable_t *output_variables,\n"
-    "    __global const fuzzy_gpu_rule_t *rules,\n"
+    "    __global const float *restrict inputs,\n"
+    "    __global float *restrict results,\n"
+    "    __global const fuzzy_gpu_variable_t *restrict variables,\n"
+    "    __global const float *restrict output_table,\n"
+    "    __global const fuzzy_gpu_rule_t *restrict rules,\n"
     "    const uint point_count,\n"
     "    const uint dimension_count,\n"
     "    const uint variable_count,\n"
     "    const uint output_count,\n"
     "    const uint rule_count,\n"
+    "    const uint sample_count,\n"
     "    const float defuzz_step,\n"
     "    const float output_minimum,\n"
     "    const float output_maximum,\n"
@@ -5771,200 +5707,134 @@ static const char *fuzzy_gpu_kernel_source =
     "    const uint aggregation_method,\n"
     "    const uint defuzz_method)\n"
     "{\n"
-    "    const uint id=get_global_id(0);\n"
-    "    if(id>=point_count)return;\n"
+    "    const uint id = get_global_id(0);\n"
+    "    if (id >= point_count) return;\n"
 
-    "    const uint base=id*dimension_count;\n"
+    "    const uint base = id * dimension_count;\n"
     "    float memberships[32];\n"
     "    float activations[32];\n"
+    "    uint rule_outputs[32];\n"
 
-    "    for(uint index=0u;index<variable_count;index++){\n"
-    "        const fuzzy_gpu_variable_t variable=variables[index];\n"
-    "        memberships[index]=fuzzy_gpu_membership(\n"
-    "            variable,\n"
-    "            inputs[base+variable.input]\n"
-    "        );\n"
+    "    for (uint i = 0u; i < variable_count; ++i) {\n"
+    "        const fuzzy_gpu_variable_t v = variables[i];\n"
+    "        memberships[i] = fuzzy_gpu_membership(v, inputs[base + v.input]);\n"
     "    }\n"
 
-    "    for(uint index=0u;index<rule_count;index++){\n"
-    "        const fuzzy_gpu_rule_t rule=rules[index];\n"
-    "        const float left=memberships[rule.left];\n"
-    "        const float right=memberships[rule.right];\n"
-    "        activations[index]=rule.operator==0u\n"
-    "            ? fuzzy_gpu_and(logic_method,left,right)\n"
-    "            : fuzzy_gpu_or(logic_method,left,right);\n"
+    "    for (uint i = 0u; i < rule_count; ++i) {\n"
+    "        const fuzzy_gpu_rule_t r = rules[i];\n"
+    "        const float left = memberships[r.left];\n"
+    "        const float right = memberships[r.right];\n"
+    "        activations[i] = (r.operator == 0u)\n"
+    "            ? fuzzy_gpu_and(logic_method, left, right)\n"
+    "            : fuzzy_gpu_or(logic_method, left, right);\n"
+    "        rule_outputs[i] = r.output;\n"
     "    }\n"
 
-    "    if(id==0u||id==point_count/2u||id==point_count-1u){\n"
-    "        printf(\"GPU point %u inputs:\",id);\n"
-    "        for(uint dimension=0u;dimension<dimension_count;dimension++){\n"
-    "            printf(\" %.6f\",inputs[base+dimension]);\n"
-    "        }\n"
-    "        printf(\"\\n\");\n"
-    "        printf(\"GPU point %u memberships:\",id);\n"
-    "        for(uint index=0u;index<variable_count;index++){\n"
-    "            printf(\" %.6f\",memberships[index]);\n"
-    "        }\n"
-    "        printf(\"\\n\");\n"
-    "        printf(\"GPU point %u activations:\",id);\n"
-    "        for(uint index=0u;index<rule_count;index++){\n"
-    "            printf(\" %.6f\",activations[index]);\n"
-    "        }\n"
-    "        printf(\"\\n\");\n"
-    "    }\n"
-    "    float weighted_sum=0.0f;\n"
-    "    float membership_sum=0.0f;\n"
-    "    float area_sum=0.0f;\n"
-    "    float previous_aggregate=0.0f;\n"
-    "    float previous_value=output_minimum;\n"
-    "    float maximum_membership=-1.0f;\n"
-    "    float maximum_sum=0.0f;\n"
-    "    uint maximum_count=0u;\n"
-    "    float smallest_maximum=output_minimum;\n"
-    "    float largest_maximum=output_minimum;\n"
-
-    "const uint sample_count=(uint)ceil(\n"
-"    (output_maximum-output_minimum)/defuzz_step\n"
-");\n"
-
-"for(uint sample=0u;sample<=sample_count;sample++){\n"
-"    const float value=fmin(\n"
-"        output_minimum+(float)sample*defuzz_step,\n"
-"        output_maximum\n"
-"    );\n"
-    "        float aggregate=0.0f;\n"
-
-    "        for(uint index=0u;index<rule_count;index++){\n"
-    "            const uint output=rules[index].output;\n"
-    "            if(output>=output_count)continue;\n"
-
-    "            const float output_membership=fuzzy_gpu_membership(\n"
-    "                output_variables[output],\n"
-    "                value\n"
-    "            );\n"
-
-    "            const float implied=fuzzy_gpu_implication(\n"
-    "                implication_method,\n"
-    "                activations[index],\n"
-    "                output_membership\n"
-    "            );\n"
-
-    "            aggregate=fuzzy_gpu_aggregation(\n"
-    "                aggregation_method,\n"
-    "                aggregate,\n"
-    "                implied\n"
-    "            );\n"
-    "        }\n"
-
-    "        weighted_sum+=value*aggregate;\n"
-    "        membership_sum+=aggregate;\n"
-
-    "        if(value>output_minimum){\n"
-    "            area_sum+=(previous_aggregate+aggregate)*0.5f*defuzz_step;\n"
-    "        }\n"
-
-    "        if(aggregate>maximum_membership){\n"
-    "            maximum_membership=aggregate;\n"
-    "            maximum_sum=value;\n"
-    "            maximum_count=1u;\n"
-    "            smallest_maximum=value;\n"
-    "            largest_maximum=value;\n"
-    "        }else if(aggregate==maximum_membership){\n"
-    "            maximum_sum+=value;\n"
-    "            maximum_count++;\n"
-    "            largest_maximum=value;\n"
-    "        }\n"
-
-    "        previous_aggregate=aggregate;\n"
-    "        previous_value=value;\n"
-    "    }\n"
-
-    "    if(defuzz_method==3u){\n"
-    "        results[id]=maximum_count>0u\n"
-    "            ? maximum_sum/(float)maximum_count\n"
-    "            : 0.0f;\n"
-    "        return;\n"
-    "    }\n"
-
-    "    if(defuzz_method==4u){\n"
-    "        results[id]=smallest_maximum;\n"
-    "        return;\n"
-    "    }\n"
-
-    "    if(defuzz_method==5u){\n"
-    "        results[id]=largest_maximum;\n"
-    "        return;\n"
-    "    }\n"
-
-    "    if(defuzz_method==1u){\n"
-    "        const float target_area=area_sum*0.5f;\n"
-    "        float accumulated_area=0.0f;\n"
-    "        float previous=0.0f;\n"
-    "        float previous_x=output_minimum;\n"
-
-    "        const uint sample_count=(uint)ceil(\n"
-    "            (output_maximum-output_minimum)/defuzz_step\n"
-    "        );\n"
-
-    "        for(uint sample=0u;sample<=sample_count;sample++){\n"
-    "            const float value=fmin(\n"
-    "                output_minimum+(float)sample*defuzz_step,\n"
-    "                output_maximum\n"
-    "            );\n"
-    "            float aggregate=0.0f;\n"
-
-    "            for(uint index=0u;index<rule_count;index++){\n"
-    "                const uint output=rules[index].output;\n"
-    "                if(output>=output_count)continue;\n"
-
-    "                const float output_membership=fuzzy_gpu_membership(\n"
-    "                    output_variables[output],\n"
-    "                    value\n"
-    "                );\n"
-
-    "                const float implied=fuzzy_gpu_implication(\n"
-    "                    implication_method,\n"
-    "                    activations[index],\n"
-    "                    output_membership\n"
-    "                );\n"
-
-    "                aggregate=fuzzy_gpu_aggregation(\n"
-    "                    aggregation_method,\n"
-    "                    aggregate,\n"
-    "                    implied\n"
-    "                );\n"
+    "    if (defuzz_method == 0u) {\n"
+    "        float weighted_sum = 0.0f;\n"
+    "        float membership_sum = 0.0f;\n"
+    "        for (uint s = 0u; s <= sample_count; ++s) {\n"
+    "            const float value = fmin(fma((float)s, defuzz_step, output_minimum), output_maximum);\n"
+    "            const uint row_base = s * output_count;\n"
+    "            float aggregate = 0.0f;\n"
+    "            for (uint i = 0u; i < rule_count; ++i) {\n"
+    "                const uint out_idx = rule_outputs[i];\n"
+    "                if (out_idx >= output_count) continue;\n"
+    "                const float implied = fuzzy_gpu_implication(implication_method, activations[i], output_table[row_base + out_idx]);\n"
+    "                aggregate = fuzzy_gpu_aggregation(aggregation_method, aggregate, implied);\n"
     "            }\n"
+    "            weighted_sum = fma(value, aggregate, weighted_sum);\n"
+    "            membership_sum += aggregate;\n"
+    "        }\n"
+    "        results[id] = (membership_sum > 0.0f) ? (weighted_sum / membership_sum) : 0.0f;\n"
+    "        return;\n"
+    "    }\n"
 
-    "            if(value>output_minimum){\n"
-    "                const float segment=(previous+aggregate)*0.5f*defuzz_step;\n"
-    "                if(accumulated_area+segment>=target_area){\n"
-    "                    results[id]=(previous_x+value)*0.5f;\n"
+    "    if (defuzz_method == 1u) {\n"
+    "        float area_sum = 0.0f;\n"
+    "        float previous_aggregate = 0.0f;\n"
+    "        for (uint s = 0u; s <= sample_count; ++s) {\n"
+    "            const uint row_base = s * output_count;\n"
+    "            float aggregate = 0.0f;\n"
+    "            for (uint i = 0u; i < rule_count; ++i) {\n"
+    "                const uint out_idx = rule_outputs[i];\n"
+    "                if (out_idx >= output_count) continue;\n"
+    "                const float implied = fuzzy_gpu_implication(implication_method, activations[i], output_table[row_base + out_idx]);\n"
+    "                aggregate = fuzzy_gpu_aggregation(aggregation_method, aggregate, implied);\n"
+    "            }\n"
+    "            if (s > 0u) area_sum += (previous_aggregate + aggregate) * 0.5f * defuzz_step;\n"
+    "            previous_aggregate = aggregate;\n"
+    "        }\n"
+    "        const float target_area = area_sum * 0.5f;\n"
+    "        float accumulated_area = 0.0f;\n"
+    "        float previous = 0.0f;\n"
+    "        float previous_x = output_minimum;\n"
+    "        for (uint s = 0u; s <= sample_count; ++s) {\n"
+    "            const float value = fmin(fma((float)s, defuzz_step, output_minimum), output_maximum);\n"
+    "            const uint row_base = s * output_count;\n"
+    "            float aggregate = 0.0f;\n"
+    "            for (uint i = 0u; i < rule_count; ++i) {\n"
+    "                const uint out_idx = rule_outputs[i];\n"
+    "                if (out_idx >= output_count) continue;\n"
+    "                const float implied = fuzzy_gpu_implication(implication_method, activations[i], output_table[row_base + out_idx]);\n"
+    "                aggregate = fuzzy_gpu_aggregation(aggregation_method, aggregate, implied);\n"
+    "            }\n"
+    "            if (s > 0u) {\n"
+    "                const float segment = (previous + aggregate) * 0.5f * defuzz_step;\n"
+    "                if (accumulated_area + segment >= target_area) {\n"
+    "                    results[id] = (previous_x + value) * 0.5f;\n"
     "                    return;\n"
     "                }\n"
-    "                accumulated_area+=segment;\n"
+    "                accumulated_area += segment;\n"
     "            }\n"
-
-    "            previous=aggregate;\n"
-    "            previous_x=value;\n"
+    "            previous = aggregate;\n"
+    "            previous_x = value;\n"
     "        }\n"
-
-    "        results[id]=output_maximum;\n"
+    "        results[id] = output_maximum;\n"
     "        return;\n"
     "    }\n"
 
-    "    results[id]=membership_sum>0.0f\n"
-    "        ? weighted_sum/membership_sum\n"
-    "        : 0.0f;\n"
-    "    if(id==0u||id==point_count/2u||id==point_count-1u){\n"
-    "        printf(\n"
-    "            \"GPU point %u weighted_sum=%.9f membership_sum=%.9f result=%.9f\\n\",\n"
-    "            id,\n"
-    "            weighted_sum,\n"
-    "            membership_sum,\n"
-    "            results[id]\n"
-    "        );\n"
+    "    float maximum_membership = -1.0f;\n"
+    "    float maximum_sum = 0.0f;\n"
+    "    uint maximum_count = 0u;\n"
+    "    float smallest_maximum = output_minimum;\n"
+    "    float largest_maximum = output_minimum;\n"
+    "    for (uint s = 0u; s <= sample_count; ++s) {\n"
+    "        const float value = fmin(fma((float)s, defuzz_step, output_minimum), output_maximum);\n"
+    "        const uint row_base = s * output_count;\n"
+    "        float aggregate = 0.0f;\n"
+    "        for (uint i = 0u; i < rule_count; ++i) {\n"
+    "            const uint out_idx = rule_outputs[i];\n"
+    "            if (out_idx >= output_count) continue;\n"
+    "            const float implied = fuzzy_gpu_implication(implication_method, activations[i], output_table[row_base + out_idx]);\n"
+    "            aggregate = fuzzy_gpu_aggregation(aggregation_method, aggregate, implied);\n"
+    "        }\n"
+    "        if (aggregate > maximum_membership) {\n"
+    "            maximum_membership = aggregate;\n"
+    "            maximum_sum = value;\n"
+    "            maximum_count = 1u;\n"
+    "            smallest_maximum = value;\n"
+    "            largest_maximum = value;\n"
+    "        } else if (aggregate == maximum_membership) {\n"
+    "            maximum_sum += value;\n"
+    "            maximum_count++;\n"
+    "            largest_maximum = value;\n"
+    "        }\n"
     "    }\n"
+    "    if (defuzz_method == 3u) results[id] = (maximum_count > 0u) ? (maximum_sum / (float)maximum_count) : 0.0f;\n"
+    "    else if (defuzz_method == 4u) results[id] = smallest_maximum;\n"
+    "    else results[id] = largest_maximum;\n"
     "}\n";
+
+static void fuzzy_gpu_harness_end(fuzzy_gpu_harness_t *gpu)
+{
+    if (gpu == NULL) return;
+    if (gpu->kernel != NULL) clReleaseKernel(gpu->kernel);
+    if (gpu->program != NULL) clReleaseProgram(gpu->program);
+    if (gpu->queue != NULL) clReleaseCommandQueue(gpu->queue);
+    if (gpu->context != NULL) clReleaseContext(gpu->context);
+    memset(gpu, 0, sizeof(*gpu));
+}
 
 static bool fuzzy_gpu_harness_begin(
     fuzzy_gpu_harness_t *gpu,
@@ -5972,134 +5842,107 @@ static bool fuzzy_gpu_harness_begin(
     const char *kernel_name
 )
 {
-    cl_platform_id platform;
-    cl_uint platform_count;
+    cl_uint platform_count = 0u;
+    cl_platform_id *platforms = NULL;
+    cl_ulong best_score = 0u;
+    bool found = false;
     cl_int error;
 
-    error =
-        clGetPlatformIDs(
-            1,
-            &platform,
-            &platform_count
-        );
+    if (gpu == NULL || source == NULL || kernel_name == NULL) return false;
+    memset(gpu, 0, sizeof(*gpu));
 
-    if (error != CL_SUCCESS) {
+    error = clGetPlatformIDs(0u, NULL, &platform_count);
+    if (error != CL_SUCCESS || platform_count == 0u) return false;
+
+    platforms = malloc(platform_count * sizeof(*platforms));
+    if (platforms == NULL) return false;
+
+    if (clGetPlatformIDs(platform_count, platforms, NULL) != CL_SUCCESS) {
+        free(platforms);
         return false;
     }
 
-    error =
-        clGetDeviceIDs(
-            platform,
-            CL_DEVICE_TYPE_GPU,
-            1,
-            &gpu->device,
-            NULL
-        );
+    for (cl_uint p = 0u; p < platform_count; ++p) {
+        cl_uint dev_count = 0u;
+        if (clGetDeviceIDs(platforms[p], CL_DEVICE_TYPE_GPU, 0u, NULL, &dev_count) != CL_SUCCESS || dev_count == 0u) {
+            continue;
+        }
+        cl_device_id *devs = malloc(dev_count * sizeof(*devs));
+        if (devs == NULL) continue;
+        if (clGetDeviceIDs(platforms[p], CL_DEVICE_TYPE_GPU, dev_count, devs, NULL) == CL_SUCCESS) {
+            for (cl_uint d = 0u; d < dev_count; ++d) {
+                cl_uint cu = 1u, freq = 1u;
+                cl_bool avail = CL_FALSE;
+                clGetDeviceInfo(devs[d], CL_DEVICE_AVAILABLE, sizeof(avail), &avail, NULL);
+                if (avail != CL_TRUE) continue;
+                clGetDeviceInfo(devs[d], CL_DEVICE_MAX_COMPUTE_UNITS, sizeof(cu), &cu, NULL);
+                clGetDeviceInfo(devs[d], CL_DEVICE_MAX_CLOCK_FREQUENCY, sizeof(freq), &freq, NULL);
+                cl_ulong score = (cl_ulong)cu * (cl_ulong)freq;
+                if (!found || score > best_score) {
+                    gpu->device = devs[d];
+                    best_score = score;
+                    found = true;
+                }
+            }
+        }
+        free(devs);
+    }
+    free(platforms);
 
+    if (!found) return false;
+
+    gpu->context = clCreateContext(NULL, 1u, &gpu->device, NULL, NULL, &error);
+    if (error != CL_SUCCESS || gpu->context == NULL) { fuzzy_gpu_harness_end(gpu); return false; }
+
+    gpu->queue = clCreateCommandQueue(gpu->context, gpu->device, 0, &error);
+    if (error != CL_SUCCESS || gpu->queue == NULL) { fuzzy_gpu_harness_end(gpu); return false; }
+
+    gpu->program = clCreateProgramWithSource(gpu->context, 1u, &source, NULL, &error);
+    if (error != CL_SUCCESS || gpu->program == NULL) { fuzzy_gpu_harness_end(gpu); return false; }
+
+    error = clBuildProgram(gpu->program, 1u, &gpu->device, "-cl-mad-enable -cl-fast-relaxed-math", NULL, NULL);
     if (error != CL_SUCCESS) {
+        size_t log_size = 0u;
+        clGetProgramBuildInfo(gpu->program, gpu->device, CL_PROGRAM_BUILD_LOG, 0u, NULL, &log_size);
+        char *build_log = malloc(log_size + 1u);
+        if (build_log != NULL) {
+            clGetProgramBuildInfo(gpu->program, gpu->device, CL_PROGRAM_BUILD_LOG, log_size, build_log, NULL);
+            build_log[log_size] = '\0';
+            fprintf(stderr, "%s\n", build_log);
+            free(build_log);
+        }
+        fuzzy_gpu_harness_end(gpu);
         return false;
     }
 
-    gpu->context =
-        clCreateContext(
-            NULL,
-            1,
-            &gpu->device,
-            NULL,
-            NULL,
-            &error
-        );
+    gpu->kernel = clCreateKernel(gpu->program, kernel_name, &error);
+    if (error != CL_SUCCESS || gpu->kernel == NULL) { fuzzy_gpu_harness_end(gpu); return false; }
 
-    if (error != CL_SUCCESS) {
-        return false;
+    size_t max_wg = 64u, pref_mult = 16u;
+    clGetKernelWorkGroupInfo(gpu->kernel, gpu->device, CL_KERNEL_WORK_GROUP_SIZE, sizeof(max_wg), &max_wg, NULL);
+    clGetKernelWorkGroupInfo(gpu->kernel, gpu->device, CL_KERNEL_PREFERRED_WORK_GROUP_SIZE_MULTIPLE, sizeof(pref_mult), &pref_mult, NULL);
+    clGetDeviceInfo(gpu->device, CL_DEVICE_LOCAL_MEM_SIZE, sizeof(gpu->local_mem_size), &gpu->local_mem_size, NULL);
+
+    size_t chosen = 256u;
+    if (chosen > max_wg) chosen = max_wg;
+    if (pref_mult > 1u && chosen >= pref_mult) chosen = (chosen / pref_mult) * pref_mult;
+    if (chosen == 0u) chosen = 1u;
+    gpu->local_size = chosen;
+
+    return true;
+}
+
+static float fuzzy_gpu_eval_output_host(const fuzzy_gpu_variable_t *v, float value)
+{
+    static const size_t param_counts[13] = { 3u, 3u, 4u, 2u, 2u, 2u, 3u, 2u, 4u, 4u, 4u, 4u, 3u };
+    float hedge = v->hedge > 0.0f ? v->hedge : 1.0f;
+    if (v->shape == 12u) {
+        return fuzzy_triangle(v->parameters[0], v->parameters[1], v->parameters[2], value, hedge);
     }
-
-    gpu->queue =
-        clCreateCommandQueue(
-            gpu->context,
-            gpu->device,
-            0,
-            &error
-        );
-
-    if (error != CL_SUCCESS) {
-        return false;
+    if (v->shape < 12u) {
+        return fuzzy_function_array((fuzzy_shape_t)v->shape, value, hedge, param_counts[v->shape], v->parameters);
     }
-
-    gpu->program =
-        clCreateProgramWithSource(
-            gpu->context,
-            1,
-            &source,
-            NULL,
-            &error
-        );
-
-    if (error != CL_SUCCESS) {
-        return false;
-    }
-
-    error =
-        clBuildProgram(
-            gpu->program,
-            1,
-            &gpu->device,
-            NULL,
-            NULL,
-            NULL
-        );
-
-    if (error != CL_SUCCESS) {
-        size_t log_size;
-        char *build_log;
-
-        clGetProgramBuildInfo(
-            gpu->program,
-            gpu->device,
-            CL_PROGRAM_BUILD_LOG,
-            0,
-            NULL,
-            &log_size
-        );
-
-        build_log =
-            malloc(
-                log_size + 1u
-            );
-
-        clGetProgramBuildInfo(
-            gpu->program,
-            gpu->device,
-            CL_PROGRAM_BUILD_LOG,
-            log_size,
-            build_log,
-            NULL
-        );
-
-        build_log[log_size] =
-            '\0';
-
-        fprintf(
-            stderr,
-            "%s\n",
-            build_log
-        );
-
-        free(
-            build_log
-        );
-
-        return false;
-    }
-
-    gpu->kernel =
-        clCreateKernel(
-            gpu->program,
-            kernel_name,
-            &error
-        );
-
-    return error == CL_SUCCESS;
+    return 0.0f;
 }
 
 static bool fuzzy_gpu_harness_run(
@@ -6112,326 +5955,93 @@ static bool fuzzy_gpu_harness_run(
     float defuzz_step
 )
 {
-    cl_mem input_buffer;
-    cl_mem output_buffer;
-    cl_mem variable_buffer;
-    cl_mem fuzzy_output_buffer;
-    cl_mem rule_buffer;
+    cl_mem input_buffer = NULL;
+    cl_mem output_buffer = NULL;
+    cl_mem variable_buffer = NULL;
+    cl_mem output_table_buffer = NULL;
+    cl_mem rule_buffer = NULL;
+    float *output_table = NULL;
+    cl_int error = CL_SUCCESS;
 
-    cl_uint gpu_point_count;
-    cl_uint gpu_dimension_count;
-    cl_uint gpu_variable_count;
-    cl_uint gpu_output_count;
-    cl_uint gpu_rule_count;
+    size_t sample_count = (size_t)ceilf((controller->output_maximum - controller->output_minimum) / defuzz_step);
+    size_t table_elems = (sample_count + 1u) * controller->output_count;
 
-    cl_int error;
-    size_t global_size;
+    output_table = malloc(table_elems * sizeof(float));
+    if (output_table == NULL) return false;
 
-    gpu_point_count =
-        (cl_uint)point_count;
-
-    gpu_dimension_count =
-        (cl_uint)dimension_count;
-
-    gpu_variable_count =
-        (cl_uint)controller->variable_count;
-
-    gpu_output_count =
-        (cl_uint)controller->output_count;
-
-    gpu_rule_count =
-        (cl_uint)controller->rule_count;
-
-    input_buffer =
-        clCreateBuffer(
-            gpu->context,
-            CL_MEM_READ_ONLY |
-            CL_MEM_COPY_HOST_PTR,
-            point_count *
-            dimension_count *
-            sizeof(float),
-            (void *)inputs,
-            &error
-        );
-
-    if (error != CL_SUCCESS) {
-        return false;
+    for (size_t s = 0u; s <= sample_count; ++s) {
+        float value = controller->output_minimum + (float)s * defuzz_step;
+        if (value > controller->output_maximum) value = controller->output_maximum;
+        for (size_t o = 0u; o < controller->output_count; ++o) {
+            output_table[s * controller->output_count + o] = fuzzy_gpu_eval_output_host(&controller->outputs[o], value);
+        }
     }
 
-    output_buffer =
-        clCreateBuffer(
-            gpu->context,
-            CL_MEM_WRITE_ONLY,
-            point_count *
-            sizeof(float),
-            NULL,
-            &error
-        );
+    input_buffer = clCreateBuffer(gpu->context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, point_count * dimension_count * sizeof(float), (void *)inputs, &error);
+    if (error != CL_SUCCESS) goto cleanup;
 
-    if (error != CL_SUCCESS) {
-        clReleaseMemObject(
-            input_buffer
-        );
+    output_buffer = clCreateBuffer(gpu->context, CL_MEM_WRITE_ONLY, point_count * sizeof(float), NULL, &error);
+    if (error != CL_SUCCESS) goto cleanup;
 
-        return false;
-    }
+    variable_buffer = clCreateBuffer(gpu->context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, controller->variable_count * sizeof(fuzzy_gpu_variable_t), (void *)controller->variables, &error);
+    if (error != CL_SUCCESS) goto cleanup;
 
-    variable_buffer =
-        clCreateBuffer(
-            gpu->context,
-            CL_MEM_READ_ONLY |
-            CL_MEM_COPY_HOST_PTR,
-            controller->variable_count *
-            sizeof(fuzzy_gpu_variable_t),
-            (void *)controller->variables,
-            &error
-        );
+    output_table_buffer = clCreateBuffer(gpu->context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, table_elems * sizeof(float), output_table, &error);
+    if (error != CL_SUCCESS) goto cleanup;
 
-    if (error != CL_SUCCESS) {
-        clReleaseMemObject(
-            input_buffer
-        );
+    rule_buffer = clCreateBuffer(gpu->context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, controller->rule_count * sizeof(fuzzy_gpu_rule_t), (void *)controller->rules, &error);
+    if (error != CL_SUCCESS) goto cleanup;
 
-        clReleaseMemObject(
-            output_buffer
-        );
+    free(output_table);
+    output_table = NULL;
 
-        return false;
-    }
-
-    fuzzy_output_buffer =
-        clCreateBuffer(
-            gpu->context,
-            CL_MEM_READ_ONLY |
-            CL_MEM_COPY_HOST_PTR,
-            controller->output_count *
-            sizeof(fuzzy_gpu_variable_t),
-            (void *)controller->outputs,
-            &error
-        );
-
-    if (error != CL_SUCCESS) {
-        clReleaseMemObject(
-            input_buffer
-        );
-
-        clReleaseMemObject(
-            output_buffer
-        );
-
-        clReleaseMemObject(
-            variable_buffer
-        );
-
-        return false;
-    }
-
-    rule_buffer =
-        clCreateBuffer(
-            gpu->context,
-            CL_MEM_READ_ONLY |
-            CL_MEM_COPY_HOST_PTR,
-            controller->rule_count *
-            sizeof(fuzzy_gpu_rule_t),
-            (void *)controller->rules,
-            &error
-        );
-
-    if (error != CL_SUCCESS) {
-        clReleaseMemObject(
-            input_buffer
-        );
-
-        clReleaseMemObject(
-            output_buffer
-        );
-
-        clReleaseMemObject(
-            variable_buffer
-        );
-
-        clReleaseMemObject(
-            fuzzy_output_buffer
-        );
-
-        return false;
-    }
-
-    error =
-        clSetKernelArg(
-            gpu->kernel,
-            0,
-            sizeof(input_buffer),
-            &input_buffer
-        );
-
-    error |=
-        clSetKernelArg(
-            gpu->kernel,
-            1,
-            sizeof(output_buffer),
-            &output_buffer
-        );
-
-    error |=
-        clSetKernelArg(
-            gpu->kernel,
-            2,
-            sizeof(variable_buffer),
-            &variable_buffer
-        );
-
-    error |=
-        clSetKernelArg(
-            gpu->kernel,
-            3,
-            sizeof(fuzzy_output_buffer),
-            &fuzzy_output_buffer
-        );
-
-    error |=
-        clSetKernelArg(
-            gpu->kernel,
-            4,
-            sizeof(rule_buffer),
-            &rule_buffer
-        );
-
-    error |=
-        clSetKernelArg(
-            gpu->kernel,
-            5,
-            sizeof(gpu_point_count),
-            &gpu_point_count
-        );
-
-    error |=
-        clSetKernelArg(
-            gpu->kernel,
-            6,
-            sizeof(gpu_dimension_count),
-            &gpu_dimension_count
-        );
-
-    error |=
-        clSetKernelArg(
-            gpu->kernel,
-            7,
-            sizeof(gpu_variable_count),
-            &gpu_variable_count
-        );
-
-    error |=
-        clSetKernelArg(
-            gpu->kernel,
-            8,
-            sizeof(gpu_output_count),
-            &gpu_output_count
-        );
-
-    error |=
-        clSetKernelArg(
-            gpu->kernel,
-            9,
-            sizeof(gpu_rule_count),
-            &gpu_rule_count
-        );
-
-    error |=
-        clSetKernelArg(
-            gpu->kernel,
-            10,
-            sizeof(defuzz_step),
-            &defuzz_step
-        );
-
-    error |=
-        clSetKernelArg(
-            gpu->kernel,
-            11,
-            sizeof(controller->output_minimum),
-            &controller->output_minimum
-        );
-
-    error |=
-        clSetKernelArg(
-            gpu->kernel,
-            12,
-            sizeof(controller->output_maximum),
-            &controller->output_maximum
-        );
-    
+    cl_uint gpu_point_count = (cl_uint)point_count;
+    cl_uint gpu_dimension_count = (cl_uint)dimension_count;
+    cl_uint gpu_variable_count = (cl_uint)controller->variable_count;
+    cl_uint gpu_output_count = (cl_uint)controller->output_count;
+    cl_uint gpu_rule_count = (cl_uint)controller->rule_count;
+    cl_uint gpu_sample_count = (cl_uint)sample_count;
     cl_uint gpu_logic_method = (cl_uint)controller->logic_method;
     cl_uint gpu_implication_method = (cl_uint)controller->implication_method;
     cl_uint gpu_aggregation_method = (cl_uint)controller->aggregation_method;
     cl_uint gpu_defuzz_method = (cl_uint)controller->defuzz_method;
 
-    error |= clSetKernelArg(gpu->kernel, 13, sizeof(gpu_logic_method), &gpu_logic_method);
-    error |= clSetKernelArg(gpu->kernel, 14, sizeof(gpu_implication_method), &gpu_implication_method);
-    error |= clSetKernelArg(gpu->kernel, 15, sizeof(gpu_aggregation_method), &gpu_aggregation_method);
-    error |= clSetKernelArg(gpu->kernel, 16, sizeof(gpu_defuzz_method), &gpu_defuzz_method);
+    error |= clSetKernelArg(gpu->kernel, 0u, sizeof(input_buffer), &input_buffer);
+    error |= clSetKernelArg(gpu->kernel, 1u, sizeof(output_buffer), &output_buffer);
+    error |= clSetKernelArg(gpu->kernel, 2u, sizeof(variable_buffer), &variable_buffer);
+    error |= clSetKernelArg(gpu->kernel, 3u, sizeof(output_table_buffer), &output_table_buffer);
+    error |= clSetKernelArg(gpu->kernel, 4u, sizeof(rule_buffer), &rule_buffer);
+    error |= clSetKernelArg(gpu->kernel, 5u, sizeof(gpu_point_count), &gpu_point_count);
+    error |= clSetKernelArg(gpu->kernel, 6u, sizeof(gpu_dimension_count), &gpu_dimension_count);
+    error |= clSetKernelArg(gpu->kernel, 7u, sizeof(gpu_variable_count), &gpu_variable_count);
+    error |= clSetKernelArg(gpu->kernel, 8u, sizeof(gpu_output_count), &gpu_output_count);
+    error |= clSetKernelArg(gpu->kernel, 9u, sizeof(gpu_rule_count), &gpu_rule_count);
+    error |= clSetKernelArg(gpu->kernel, 10u, sizeof(gpu_sample_count), &gpu_sample_count);
+    error |= clSetKernelArg(gpu->kernel, 11u, sizeof(defuzz_step), &defuzz_step);
+    error |= clSetKernelArg(gpu->kernel, 12u, sizeof(controller->output_minimum), &controller->output_minimum);
+    error |= clSetKernelArg(gpu->kernel, 13u, sizeof(controller->output_maximum), &controller->output_maximum);
+    error |= clSetKernelArg(gpu->kernel, 14u, sizeof(gpu_logic_method), &gpu_logic_method);
+    error |= clSetKernelArg(gpu->kernel, 15u, sizeof(gpu_implication_method), &gpu_implication_method);
+    error |= clSetKernelArg(gpu->kernel, 16u, sizeof(gpu_aggregation_method), &gpu_aggregation_method);
+    error |= clSetKernelArg(gpu->kernel, 17u, sizeof(gpu_defuzz_method), &gpu_defuzz_method);
 
     if (error == CL_SUCCESS) {
-        global_size =
-            point_count;
-
-        error =
-            clEnqueueNDRangeKernel(
-                gpu->queue,
-                gpu->kernel,
-                1,
-                NULL,
-                &global_size,
-                NULL,
-                0,
-                NULL,
-                NULL
-            );
+        size_t local_size = gpu->local_size > 0u ? gpu->local_size : 64u;
+        size_t global_size = ((point_count + local_size - 1u) / local_size) * local_size;
+        error = clEnqueueNDRangeKernel(gpu->queue, gpu->kernel, 1u, NULL, &global_size, &local_size, 0u, NULL, NULL);
     }
 
     if (error == CL_SUCCESS) {
-        error =
-            clFinish(
-                gpu->queue
-            );
+        error = clEnqueueReadBuffer(gpu->queue, output_buffer, CL_TRUE, 0u, point_count * sizeof(float), outputs, 0u, NULL, NULL);
     }
 
-    if (error == CL_SUCCESS) {
-        error =
-            clEnqueueReadBuffer(
-                gpu->queue,
-                output_buffer,
-                CL_TRUE,
-                0,
-                point_count *
-                sizeof(float),
-                outputs,
-                0,
-                NULL,
-                NULL
-            );
-    }
-
-    clReleaseMemObject(
-        input_buffer
-    );
-
-    clReleaseMemObject(
-        output_buffer
-    );
-
-    clReleaseMemObject(
-        variable_buffer
-    );
-
-    clReleaseMemObject(
-        fuzzy_output_buffer
-    );
-
-    clReleaseMemObject(
-        rule_buffer
-    );
-
+cleanup:
+    free(output_table);
+    if (input_buffer != NULL) clReleaseMemObject(input_buffer);
+    if (output_buffer != NULL) clReleaseMemObject(output_buffer);
+    if (variable_buffer != NULL) clReleaseMemObject(variable_buffer);
+    if (output_table_buffer != NULL) clReleaseMemObject(output_table_buffer);
+    if (rule_buffer != NULL) clReleaseMemObject(rule_buffer);
     return error == CL_SUCCESS;
 }
 
@@ -6446,211 +6056,64 @@ static bool fuzzy_gpu_interpolation_run(
     size_t interpolation_point_count
 )
 {
-    cl_mem input_buffer;
-    cl_mem output_buffer;
-    cl_mem coordinate_buffer;
-    cl_mem membership_buffer;
+    cl_mem input_buffer = NULL;
+    cl_mem output_buffer = NULL;
+    cl_mem coordinate_buffer = NULL;
+    cl_mem membership_buffer = NULL;
+    cl_int error = CL_SUCCESS;
 
-    cl_uint gpu_sweep_point_count;
-    cl_uint gpu_dimension_count;
-    cl_uint gpu_interpolation_point_count;
+    size_t local_size = gpu->local_size > 0u ? gpu->local_size : 64u;
+    size_t global_size = ((sweep_point_count + local_size - 1u) / local_size) * local_size;
+    cl_ulong usable_local = gpu->local_mem_size > 1024u ? gpu->local_mem_size - 1024u : gpu->local_mem_size;
+    size_t bytes_per_point = (dimension_count + 1u) * sizeof(float);
+    size_t max_tile_points = bytes_per_point > 0u ? (size_t)(usable_local / (cl_ulong)bytes_per_point) : 1u;
+    size_t tile_points = local_size;
+    if (tile_points > max_tile_points) tile_points = max_tile_points;
+    if (tile_points > interpolation_point_count) tile_points = interpolation_point_count;
+    if (tile_points == 0u) tile_points = 1u;
 
-    cl_int error;
-    size_t global_size;
+    input_buffer = clCreateBuffer(gpu->context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, sweep_point_count * dimension_count * sizeof(float), (void *)inputs, &error);
+    if (error != CL_SUCCESS) goto cleanup;
 
-    gpu_sweep_point_count =
-        (cl_uint)sweep_point_count;
+    output_buffer = clCreateBuffer(gpu->context, CL_MEM_WRITE_ONLY, sweep_point_count * sizeof(float), NULL, &error);
+    if (error != CL_SUCCESS) goto cleanup;
 
-    gpu_dimension_count =
-        (cl_uint)dimension_count;
+    coordinate_buffer = clCreateBuffer(gpu->context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, interpolation_point_count * dimension_count * sizeof(float), (void *)point_coordinates, &error);
+    if (error != CL_SUCCESS) goto cleanup;
 
-    gpu_interpolation_point_count =
-        (cl_uint)interpolation_point_count;
+    membership_buffer = clCreateBuffer(gpu->context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, interpolation_point_count * sizeof(float), (void *)point_memberships, &error);
+    if (error != CL_SUCCESS) goto cleanup;
 
-    input_buffer =
-        clCreateBuffer(
-            gpu->context,
-            CL_MEM_READ_ONLY |
-            CL_MEM_COPY_HOST_PTR,
-            sweep_point_count *
-            dimension_count *
-            sizeof(float),
-            (void *)inputs,
-            &error
-        );
+    cl_uint gpu_sweep_point_count = (cl_uint)sweep_point_count;
+    cl_uint gpu_dimension_count = (cl_uint)dimension_count;
+    cl_uint gpu_interpolation_point_count = (cl_uint)interpolation_point_count;
+    cl_uint gpu_tile_points = (cl_uint)tile_points;
 
-    if (error != CL_SUCCESS) {
-        return false;
-    }
-
-    output_buffer =
-        clCreateBuffer(
-            gpu->context,
-            CL_MEM_WRITE_ONLY,
-            sweep_point_count *
-            sizeof(float),
-            NULL,
-            &error
-        );
-
-    if (error != CL_SUCCESS) {
-        clReleaseMemObject(input_buffer);
-        return false;
-    }
-
-    coordinate_buffer =
-        clCreateBuffer(
-            gpu->context,
-            CL_MEM_READ_ONLY |
-            CL_MEM_COPY_HOST_PTR,
-            interpolation_point_count *
-            dimension_count *
-            sizeof(float),
-            (void *)point_coordinates,
-            &error
-        );
-
-    if (error != CL_SUCCESS) {
-        clReleaseMemObject(input_buffer);
-        clReleaseMemObject(output_buffer);
-        return false;
-    }
-
-    membership_buffer =
-        clCreateBuffer(
-            gpu->context,
-            CL_MEM_READ_ONLY |
-            CL_MEM_COPY_HOST_PTR,
-            interpolation_point_count *
-            sizeof(float),
-            (void *)point_memberships,
-            &error
-        );
-
-    if (error != CL_SUCCESS) {
-        clReleaseMemObject(input_buffer);
-        clReleaseMemObject(output_buffer);
-        clReleaseMemObject(coordinate_buffer);
-        return false;
-    }
-
-    error =
-        clSetKernelArg(
-            gpu->kernel,
-            0,
-            sizeof(input_buffer),
-            &input_buffer
-        );
-
-    error |=
-        clSetKernelArg(
-            gpu->kernel,
-            1,
-            sizeof(output_buffer),
-            &output_buffer
-        );
-
-    error |=
-        clSetKernelArg(
-            gpu->kernel,
-            2,
-            sizeof(coordinate_buffer),
-            &coordinate_buffer
-        );
-
-    error |=
-        clSetKernelArg(
-            gpu->kernel,
-            3,
-            sizeof(membership_buffer),
-            &membership_buffer
-        );
-
-    error |=
-        clSetKernelArg(
-            gpu->kernel,
-            4,
-            sizeof(gpu_sweep_point_count),
-            &gpu_sweep_point_count
-        );
-
-    error |=
-        clSetKernelArg(
-            gpu->kernel,
-            5,
-            sizeof(gpu_dimension_count),
-            &gpu_dimension_count
-        );
-
-    error |=
-        clSetKernelArg(
-            gpu->kernel,
-            6,
-            sizeof(gpu_interpolation_point_count),
-            &gpu_interpolation_point_count
-        );
+    error |= clSetKernelArg(gpu->kernel, 0u, sizeof(input_buffer), &input_buffer);
+    error |= clSetKernelArg(gpu->kernel, 1u, sizeof(output_buffer), &output_buffer);
+    error |= clSetKernelArg(gpu->kernel, 2u, sizeof(coordinate_buffer), &coordinate_buffer);
+    error |= clSetKernelArg(gpu->kernel, 3u, sizeof(membership_buffer), &membership_buffer);
+    error |= clSetKernelArg(gpu->kernel, 4u, sizeof(gpu_sweep_point_count), &gpu_sweep_point_count);
+    error |= clSetKernelArg(gpu->kernel, 5u, sizeof(gpu_dimension_count), &gpu_dimension_count);
+    error |= clSetKernelArg(gpu->kernel, 6u, sizeof(gpu_interpolation_point_count), &gpu_interpolation_point_count);
+    error |= clSetKernelArg(gpu->kernel, 7u, sizeof(gpu_tile_points), &gpu_tile_points);
+    error |= clSetKernelArg(gpu->kernel, 8u, tile_points * dimension_count * sizeof(float), NULL);
+    error |= clSetKernelArg(gpu->kernel, 9u, tile_points * sizeof(float), NULL);
 
     if (error == CL_SUCCESS) {
-        global_size =
-            sweep_point_count;
-
-        error =
-            clEnqueueNDRangeKernel(
-                gpu->queue,
-                gpu->kernel,
-                1,
-                NULL,
-                &global_size,
-                NULL,
-                0,
-                NULL,
-                NULL
-            );
+        error = clEnqueueNDRangeKernel(gpu->queue, gpu->kernel, 1u, NULL, &global_size, &local_size, 0u, NULL, NULL);
     }
 
     if (error == CL_SUCCESS) {
-        error =
-            clEnqueueReadBuffer(
-                gpu->queue,
-                output_buffer,
-                CL_TRUE,
-                0,
-                sweep_point_count *
-                sizeof(float),
-                outputs,
-                0,
-                NULL,
-                NULL
-            );
+        error = clEnqueueReadBuffer(gpu->queue, output_buffer, CL_TRUE, 0u, sweep_point_count * sizeof(float), outputs, 0u, NULL, NULL);
     }
 
-    clReleaseMemObject(input_buffer);
-    clReleaseMemObject(output_buffer);
-    clReleaseMemObject(coordinate_buffer);
-    clReleaseMemObject(membership_buffer);
-
+cleanup:
+    if (input_buffer != NULL) clReleaseMemObject(input_buffer);
+    if (output_buffer != NULL) clReleaseMemObject(output_buffer);
+    if (coordinate_buffer != NULL) clReleaseMemObject(coordinate_buffer);
+    if (membership_buffer != NULL) clReleaseMemObject(membership_buffer);
     return error == CL_SUCCESS;
-}
-
-static void fuzzy_gpu_harness_end(
-    fuzzy_gpu_harness_t *gpu
-)
-{
-    clReleaseKernel(
-        gpu->kernel
-    );
-
-    clReleaseProgram(
-        gpu->program
-    );
-
-    clReleaseCommandQueue(
-        gpu->queue
-    );
-
-    clReleaseContext(
-        gpu->context
-    );
 }
 
 #endif /* FUZZY_OPENCL */
@@ -8279,6 +7742,12 @@ typedef struct fuzzy_neuron_opencl
     cl_float mamdani_minimum;
     cl_float mamdani_step;
     bool ready;
+
+    size_t device_max_work_group_size;
+    
+    size_t gemm_tile;
+    cl_ulong device_local_mem_size;
+    size_t dataset_target_dimensions;
 } fuzzy_neuron_opencl_t;
 
 #endif
@@ -9830,7 +9299,7 @@ bool fuzzy_neuron_dataset_load_csv(
 {
     FILE *file;
     char line[4096];
-    size_t capacity = 1024u;
+    size_t capacity = 4096u;
     size_t row = 0u;
     size_t column;
     size_t total;
@@ -10576,48 +10045,29 @@ static bool fuzzy_neuron_opencl_reduction_local_size(
         return false;
     }
 
-    error = clGetDeviceInfo(
-        cl->device,
-        CL_DEVICE_MAX_WORK_GROUP_SIZE,
-        sizeof(device_maximum),
-        &device_maximum,
-        NULL
-    );
+    const fuzzy_neuron_opencl_kernel_plan_t *plan = NULL;
+    if (kernel == cl->premise_gradient_kernel) plan = &cl->premise_gradient_plan;
+    else if (kernel == cl->loss_reduce_stage_kernel) plan = &cl->loss_reduce_stage_plan;
+    else if (kernel == cl->loss_reduce_final_kernel) plan = &cl->loss_reduce_final_plan;
+    else if (kernel == cl->layer_backward_update_kernel) plan = &cl->layer_backward_update_plan;
 
-    error |= clGetDeviceInfo(
-        cl->device,
-        CL_DEVICE_LOCAL_MEM_SIZE,
-        sizeof(device_local_memory),
-        &device_local_memory,
-        NULL
-    );
-
-    error |= clGetKernelWorkGroupInfo(
-        kernel,
-        cl->device,
-        CL_KERNEL_WORK_GROUP_SIZE,
-        sizeof(kernel_maximum),
-        &kernel_maximum,
-        NULL
-    );
-
-    error |= clGetKernelWorkGroupInfo(
-        kernel,
-        cl->device,
-        CL_KERNEL_PREFERRED_WORK_GROUP_SIZE_MULTIPLE,
-        sizeof(preferred_multiple),
-        &preferred_multiple,
-        NULL
-    );
-
-    error |= clGetKernelWorkGroupInfo(
-        kernel,
-        cl->device,
-        CL_KERNEL_LOCAL_MEM_SIZE,
-        sizeof(kernel_static_local_memory),
-        &kernel_static_local_memory,
-        NULL
-    );
+    if (plan != NULL && plan->maximum_work_group_size != 0u && cl->device_max_work_group_size != 0u)
+    {
+        device_maximum = cl->device_max_work_group_size;
+        device_local_memory = cl->device_local_mem_size;
+        kernel_maximum = plan->maximum_work_group_size;
+        preferred_multiple = plan->preferred_multiple;
+        kernel_static_local_memory = plan->static_local_memory;
+        error = CL_SUCCESS;
+    }
+    else
+    {
+        error = clGetDeviceInfo(cl->device, CL_DEVICE_MAX_WORK_GROUP_SIZE, sizeof(device_maximum), &device_maximum, NULL);
+        error |= clGetDeviceInfo(cl->device, CL_DEVICE_LOCAL_MEM_SIZE, sizeof(device_local_memory), &device_local_memory, NULL);
+        error |= clGetKernelWorkGroupInfo(kernel, cl->device, CL_KERNEL_WORK_GROUP_SIZE, sizeof(kernel_maximum), &kernel_maximum, NULL);
+        error |= clGetKernelWorkGroupInfo(kernel, cl->device, CL_KERNEL_PREFERRED_WORK_GROUP_SIZE_MULTIPLE, sizeof(preferred_multiple), &preferred_multiple, NULL);
+        error |= clGetKernelWorkGroupInfo(kernel, cl->device, CL_KERNEL_LOCAL_MEM_SIZE, sizeof(kernel_static_local_memory), &kernel_static_local_memory, NULL);
+    }
 
     if (error != CL_SUCCESS)
     {
@@ -10708,10 +10158,25 @@ static bool fuzzy_neuron_opencl_tiled_local_size(
         return false;
     }
 
-    error = clGetDeviceInfo(cl->device, CL_DEVICE_MAX_WORK_GROUP_SIZE, sizeof(device_maximum), &device_maximum, NULL);
-    error |= clGetDeviceInfo(cl->device, CL_DEVICE_LOCAL_MEM_SIZE, sizeof(device_local_memory), &device_local_memory, NULL);
-    error |= clGetKernelWorkGroupInfo(kernel, cl->device, CL_KERNEL_WORK_GROUP_SIZE, sizeof(kernel_maximum), &kernel_maximum, NULL);
-    error |= clGetKernelWorkGroupInfo(kernel, cl->device, CL_KERNEL_LOCAL_MEM_SIZE, sizeof(kernel_local_memory), &kernel_local_memory, NULL);
+    const fuzzy_neuron_opencl_kernel_plan_t *plan = NULL;
+    if (kernel == cl->forward_gemm_tiled_kernel) plan = &cl->forward_gemm_plan;
+    else if (kernel == cl->hidden_delta_gemm_tiled_kernel) plan = &cl->hidden_delta_gemm_plan;
+
+    if (plan != NULL && plan->maximum_work_group_size != 0u && cl->device_max_work_group_size != 0u)
+    {
+        device_maximum = cl->device_max_work_group_size;
+        device_local_memory = cl->device_local_mem_size;
+        kernel_maximum = plan->maximum_work_group_size;
+        kernel_local_memory = plan->static_local_memory;
+        error = CL_SUCCESS;
+    }
+    else
+    {
+        error = clGetDeviceInfo(cl->device, CL_DEVICE_MAX_WORK_GROUP_SIZE, sizeof(device_maximum), &device_maximum, NULL);
+        error |= clGetDeviceInfo(cl->device, CL_DEVICE_LOCAL_MEM_SIZE, sizeof(device_local_memory), &device_local_memory, NULL);
+        error |= clGetKernelWorkGroupInfo(kernel, cl->device, CL_KERNEL_WORK_GROUP_SIZE, sizeof(kernel_maximum), &kernel_maximum, NULL);
+        error |= clGetKernelWorkGroupInfo(kernel, cl->device, CL_KERNEL_LOCAL_MEM_SIZE, sizeof(kernel_local_memory), &kernel_local_memory, NULL);
+    }
     if (error != CL_SUCCESS || kernel_local_memory >= device_local_memory)
     {
         return false;
@@ -10756,6 +10221,21 @@ static bool fuzzy_neuron_opencl_tiled_local_size(
     *first_local = first;
     *second_local = second;
     return true;
+}
+
+static bool fuzzy_neuron_opencl_cache_plan(
+    const fuzzy_neuron_opencl_t *cl,
+    cl_kernel kernel,
+    fuzzy_neuron_opencl_kernel_plan_t *plan
+)
+{
+    cl_int error = CL_SUCCESS;
+    error |= clGetKernelWorkGroupInfo(kernel, cl->device, CL_KERNEL_WORK_GROUP_SIZE, sizeof(plan->maximum_work_group_size), &plan->maximum_work_group_size, NULL);
+    error |= clGetKernelWorkGroupInfo(kernel, cl->device, CL_KERNEL_PREFERRED_WORK_GROUP_SIZE_MULTIPLE, sizeof(plan->preferred_multiple), &plan->preferred_multiple, NULL);
+    error |= clGetKernelWorkGroupInfo(kernel, cl->device, CL_KERNEL_LOCAL_MEM_SIZE, sizeof(plan->static_local_memory), &plan->static_local_memory, NULL);
+    plan->local_size = 0u;
+    plan->private_memory = 0u;
+    return error == CL_SUCCESS;
 }
 
 bool fuzzy_neuron_opencl_init(
@@ -10978,7 +10458,7 @@ bool fuzzy_neuron_opencl_init(
         return false;
     }
 
-    cl->queue = clCreateCommandQueue(cl->context, cl->device, CL_QUEUE_PROFILING_ENABLE, &error);
+    cl->queue = clCreateCommandQueue(cl->context, cl->device, 0, &error);
 
     if (error != CL_SUCCESS || cl->queue == NULL)
     {
@@ -10996,7 +10476,43 @@ bool fuzzy_neuron_opencl_init(
         return false;
     }
 
-    error = clBuildProgram(cl->program, 1u, &cl->device, "-cl-mad-enable -cl-fast-relaxed-math", NULL, NULL);
+    {
+        cl_uint cu = 1u;
+        size_t max_wg = 256u;
+        cl_ulong local_mem = 0u;
+        size_t max_layer_width = network->rule_count;
+        char build_opts[128];
+
+        clGetDeviceInfo(cl->device, CL_DEVICE_MAX_COMPUTE_UNITS, sizeof(cu), &cu, NULL);
+        clGetDeviceInfo(cl->device, CL_DEVICE_MAX_WORK_GROUP_SIZE, sizeof(max_wg), &max_wg, NULL);
+        clGetDeviceInfo(cl->device, CL_DEVICE_LOCAL_MEM_SIZE, sizeof(local_mem), &local_mem, NULL);
+
+        for (size_t l = 0u; l < network->layer_count; ++l)
+        {
+            if (network->layers[l].count > max_layer_width) max_layer_width = network->layers[l].count;
+        }
+
+        size_t groups_16 = ((max_layer_width + 15u) / 16u) * ((max_layer_width + 15u) / 16u);
+        size_t bytes_16 = 2u * 16u * 17u * sizeof(float);
+
+        if (max_wg >= 256u && local_mem >= (cl_ulong)bytes_16 && groups_16 >= (size_t)cu)
+        {
+            cl->gemm_tile = 16u;
+        }
+        else if (max_wg >= 64u)
+        {
+            cl->gemm_tile = 8u;
+        }
+        else
+        {
+            cl->gemm_tile = 4u;
+        }
+
+        snprintf(build_opts, sizeof(build_opts),
+                 "-cl-mad-enable -cl-fast-relaxed-math -DFN_TILE=%uu",
+                 (unsigned int)cl->gemm_tile);
+        error = clBuildProgram(cl->program, 1u, &cl->device, build_opts, NULL, NULL);
+    }
 
     if (error != CL_SUCCESS)
     {
@@ -11053,6 +10569,19 @@ if (!fuzzy_neuron_opencl_create_kernel(cl->program, "fn_premise_forward", &cl->p
     return false;
 }
 
+    error = clGetDeviceInfo(cl->device, CL_DEVICE_MAX_WORK_GROUP_SIZE, sizeof(cl->device_max_work_group_size), &cl->device_max_work_group_size, NULL);
+    error |= clGetDeviceInfo(cl->device, CL_DEVICE_LOCAL_MEM_SIZE, sizeof(cl->device_local_mem_size), &cl->device_local_mem_size, NULL);
+    if (error != CL_SUCCESS ||
+        !fuzzy_neuron_opencl_cache_plan(cl, cl->premise_gradient_kernel, &cl->premise_gradient_plan) ||
+        !fuzzy_neuron_opencl_cache_plan(cl, cl->loss_reduce_stage_kernel, &cl->loss_reduce_stage_plan) ||
+        !fuzzy_neuron_opencl_cache_plan(cl, cl->loss_reduce_final_kernel, &cl->loss_reduce_final_plan) ||
+        !fuzzy_neuron_opencl_cache_plan(cl, cl->forward_gemm_tiled_kernel, &cl->forward_gemm_plan) ||
+        !fuzzy_neuron_opencl_cache_plan(cl, cl->hidden_delta_gemm_tiled_kernel, &cl->hidden_delta_gemm_plan) ||
+        !fuzzy_neuron_opencl_cache_plan(cl, cl->layer_backward_update_kernel, &cl->layer_backward_update_plan))
+    {
+        goto failure;
+    }
+
     {
         fuzzy_neuron_opencl_premise_abi_t *premises;
         fuzzy_neuron_opencl_expression_abi_t *expressions;
@@ -11092,6 +10621,7 @@ if (!fuzzy_neuron_opencl_create_kernel(cl->program, "fn_premise_forward", &cl->p
             expressions[index].value = (cl_uint)network->expressions[index].value;
         }
         for (index = 0u; index < network->rule_count; index++) { rule_roots[index] = (cl_uint)network->rule_roots[index]; rule_consequents[index] = (cl_uint)network->rule_consequents[index]; }
+
 #define FUZZY_NEURON_CREATE_BUFFER(member, flags, bytes) do { cl->member = clCreateBuffer(cl->context, (flags), (bytes), NULL, &error); if (error != CL_SUCCESS || cl->member == NULL) { fprintf(stderr, "OpenCL fail-fast: buffer %s creation failed: %d\\n", #member, error); free(premises); free(expressions); free(rule_roots); free(rule_consequents); goto failure; } } while (0)
         FUZZY_NEURON_CREATE_BUFFER(d_raw_inputs, CL_MEM_READ_ONLY, batch_capacity * network->raw_input_dimensions * sizeof(float));
         FUZZY_NEURON_CREATE_BUFFER(d_premises, CL_MEM_READ_ONLY, network->premise_count * sizeof(*premises));
@@ -11211,20 +10741,13 @@ static bool fuzzy_neuron_opencl_enqueue_forward(
         cl_uint weight_offset = (cl_uint)current->weight_offset;
         cl_uint bias_offset = (cl_uint)current->bias_offset;
         cl_uint activation_kind = (cl_uint)current->activation;
-        size_t local_size[2];
+
+        size_t tile = cl->gemm_tile;
+        size_t local_size[2] = {tile, tile};
         size_t global_size[2];
-        size_t input_tile_bytes;
-        size_t weight_tile_bytes;
 
-        if (!fuzzy_neuron_opencl_tiled_local_size(cl, cl->forward_gemm_tiled_kernel, sample_count, current->count, &local_size[0], &local_size[1]))
-        {
-            return false;
-        }
-
-        global_size[0] = ((size_t)sample_count + local_size[0] - 1u) / local_size[0] * local_size[0];
-        global_size[1] = (current->count + local_size[1] - 1u) / local_size[1] * local_size[1];
-        input_tile_bytes = local_size[0] * local_size[1] * sizeof(float);
-        weight_tile_bytes = local_size[1] * local_size[1] * sizeof(float);
+        global_size[0] = (current->count + tile - 1u) / tile * tile;
+        global_size[1] = ((size_t)sample_count + tile - 1u) / tile * tile;
 
         error = CL_SUCCESS;
         error |= clSetKernelArg(cl->forward_gemm_tiled_kernel, 0u, sizeof(cl_mem), &cl->d_weights);
@@ -11239,8 +10762,6 @@ static bool fuzzy_neuron_opencl_enqueue_forward(
         error |= clSetKernelArg(cl->forward_gemm_tiled_kernel, 9u, sizeof(weight_offset), &weight_offset);
         error |= clSetKernelArg(cl->forward_gemm_tiled_kernel, 10u, sizeof(bias_offset), &bias_offset);
         error |= clSetKernelArg(cl->forward_gemm_tiled_kernel, 11u, sizeof(activation_kind), &activation_kind);
-        error |= clSetKernelArg(cl->forward_gemm_tiled_kernel, 12u, input_tile_bytes, NULL);
-        error |= clSetKernelArg(cl->forward_gemm_tiled_kernel, 13u, weight_tile_bytes, NULL);
         if (error != CL_SUCCESS || clEnqueueNDRangeKernel(cl->queue, cl->forward_gemm_tiled_kernel, 2u, NULL, global_size, local_size, 0u, NULL, NULL) != CL_SUCCESS) return false;
     }
     return true;
@@ -11399,6 +10920,25 @@ bool fuzzy_neuron_opencl_train(
         if (error != CL_SUCCESS) return false;
     }
 
+    {
+        size_t in_bytes = dataset->rows * dataset->input_dimensions * sizeof(float);
+        size_t tgt_bytes = dataset->rows * dataset->target_dimensions * sizeof(float);
+        if (dataset->rows > cl->dataset_capacity_rows || dataset->target_dimensions != cl->dataset_target_dimensions)
+        {
+            if (cl->d_dataset_inputs != NULL) { clReleaseMemObject(cl->d_dataset_inputs); cl->d_dataset_inputs = NULL; }
+            if (cl->d_dataset_targets != NULL) { clReleaseMemObject(cl->d_dataset_targets); cl->d_dataset_targets = NULL; }
+            cl->d_dataset_inputs = clCreateBuffer(cl->context, CL_MEM_READ_ONLY, in_bytes, NULL, &error);
+            if (error != CL_SUCCESS) return false;
+            cl->d_dataset_targets = clCreateBuffer(cl->context, CL_MEM_READ_ONLY, tgt_bytes, NULL, &error);
+            if (error != CL_SUCCESS) return false;
+            cl->dataset_capacity_rows = dataset->rows;
+            cl->dataset_target_dimensions = dataset->target_dimensions;
+        }
+        error = clEnqueueWriteBuffer(cl->queue, cl->d_dataset_inputs, CL_FALSE, 0u, in_bytes, dataset->inputs, 0u, NULL, NULL);
+        error |= clEnqueueWriteBuffer(cl->queue, cl->d_dataset_targets, CL_FALSE, 0u, tgt_bytes, dataset->targets, 0u, NULL, NULL);
+        if (error != CL_SUCCESS) return false;
+    }
+
     for (epoch = 0u; epoch < options->epochs; ++epoch)
     {
         float zero_loss = 0.0f;
@@ -11428,8 +10968,8 @@ bool fuzzy_neuron_opencl_train(
                 alpha = learning_rate * sqrtf(1.0f - powf(adam_beta2, (float)cl->optimizer_step)) / (1.0f - powf(adam_beta1, (float)cl->optimizer_step));
             }
 
-            error = clEnqueueWriteBuffer(cl->queue, cl->d_raw_inputs, CL_FALSE, 0u, batch_count * network->raw_input_dimensions * sizeof(float), dataset->inputs + batch_start * dataset->input_dimensions, 0u, NULL, NULL);
-            error |= clEnqueueWriteBuffer(cl->queue, cl->d_targets, CL_FALSE, 0u, batch_count * dataset->target_dimensions * sizeof(float), dataset->targets + batch_start * dataset->target_dimensions, 0u, NULL, NULL);
+            error = clEnqueueCopyBuffer(cl->queue, cl->d_dataset_inputs, cl->d_raw_inputs, batch_start * dataset->input_dimensions * sizeof(float), 0u, batch_count * network->raw_input_dimensions * sizeof(float), 0u, NULL, NULL);
+            error |= clEnqueueCopyBuffer(cl->queue, cl->d_dataset_targets, cl->d_targets, batch_start * dataset->target_dimensions * sizeof(float), 0u, batch_count * dataset->target_dimensions * sizeof(float), 0u, NULL, NULL);
             if (error != CL_SUCCESS || !fuzzy_neuron_opencl_enqueue_forward(network, sample_count)) goto train_failure;
 
             {
@@ -11518,15 +11058,13 @@ bool fuzzy_neuron_opencl_train(
                 cl_uint next_count = (cl_uint)next->count;
                 cl_uint next_weight_offset = (cl_uint)next->weight_offset;
                 cl_uint current_activation_kind = (cl_uint)current->activation;
-                size_t local_size[2];
+                size_t tile = cl->gemm_tile;
+                size_t local_size[2] = {tile, tile};
                 size_t global_size[2];
-                size_t delta_tile_bytes;
-                size_t weight_tile_bytes;
-                if (!fuzzy_neuron_opencl_tiled_local_size(cl, cl->hidden_delta_gemm_tiled_kernel, batch_count, current->count, &local_size[0], &local_size[1])) goto train_failure;
-                global_size[0] = (batch_count + local_size[0] - 1u) / local_size[0] * local_size[0];
-                global_size[1] = (current->count + local_size[1] - 1u) / local_size[1] * local_size[1];
-                delta_tile_bytes = local_size[0] * local_size[1] * sizeof(float);
-                weight_tile_bytes = local_size[1] * local_size[1] * sizeof(float);
+
+                global_size[0] = (current->count + tile - 1u) / tile * tile;
+                global_size[1] = (batch_count + tile - 1u) / tile * tile;
+
                 error = CL_SUCCESS;
                 error |= clSetKernelArg(cl->hidden_delta_gemm_tiled_kernel, 0u, sizeof(cl_mem), &cl->d_weights);
                 error |= clSetKernelArg(cl->hidden_delta_gemm_tiled_kernel, 1u, sizeof(cl_mem), &cl->d_activations);
@@ -11539,8 +11077,6 @@ bool fuzzy_neuron_opencl_train(
                 error |= clSetKernelArg(cl->hidden_delta_gemm_tiled_kernel, 8u, sizeof(next_count), &next_count);
                 error |= clSetKernelArg(cl->hidden_delta_gemm_tiled_kernel, 9u, sizeof(next_weight_offset), &next_weight_offset);
                 error |= clSetKernelArg(cl->hidden_delta_gemm_tiled_kernel, 10u, sizeof(current_activation_kind), &current_activation_kind);
-                error |= clSetKernelArg(cl->hidden_delta_gemm_tiled_kernel, 11u, delta_tile_bytes, NULL);
-                error |= clSetKernelArg(cl->hidden_delta_gemm_tiled_kernel, 12u, weight_tile_bytes, NULL);
                 if (error != CL_SUCCESS || clEnqueueNDRangeKernel(cl->queue, cl->hidden_delta_gemm_tiled_kernel, 2u, NULL, global_size, local_size, 0u, NULL, NULL) != CL_SUCCESS) goto train_failure;
             }
 
@@ -11636,10 +11172,14 @@ bool fuzzy_neuron_opencl_train(
                 cl_uint weight_offset = (cl_uint)current->weight_offset;
                 cl_uint bias_offset = (cl_uint)current->bias_offset;
                 size_t parameter_count = (size_t)source_count * destination_count + destination_count;
-                size_t local_size;
-                size_t global_size;
-                if (!fuzzy_neuron_opencl_reduction_local_size(cl, cl->layer_backward_update_kernel, batch_count, sizeof(float), &local_size)) goto train_failure;
-                global_size = parameter_count * local_size;
+
+                size_t tile = cl->gemm_tile;
+                size_t local_size[2] = {tile, tile};
+                size_t global_size[2];
+
+                global_size[0] = ((size_t)source_count + tile - 1u) / tile * tile;
+                global_size[1] = ((size_t)destination_count + tile - 1u) / tile * tile;
+
                 error = CL_SUCCESS;
                 error |= clSetKernelArg(cl->layer_backward_update_kernel, 0u, sizeof(cl_mem), &cl->d_weights);
                 error |= clSetKernelArg(cl->layer_backward_update_kernel, 1u, sizeof(cl_mem), &cl->d_biases);
@@ -11663,8 +11203,7 @@ bool fuzzy_neuron_opencl_train(
                 error |= clSetKernelArg(cl->layer_backward_update_kernel, 19u, sizeof(adam_beta1), &adam_beta1);
                 error |= clSetKernelArg(cl->layer_backward_update_kernel, 20u, sizeof(adam_beta2), &adam_beta2);
                 error |= clSetKernelArg(cl->layer_backward_update_kernel, 21u, sizeof(adam_epsilon), &adam_epsilon);
-                error |= clSetKernelArg(cl->layer_backward_update_kernel, 22u, local_size * sizeof(float), NULL);
-                if (error != CL_SUCCESS || clEnqueueNDRangeKernel(cl->queue, cl->layer_backward_update_kernel, 1u, NULL, &global_size, &local_size, 0u, NULL, NULL) != CL_SUCCESS) goto train_failure;
+                if (error != CL_SUCCESS || clEnqueueNDRangeKernel(cl->queue, cl->layer_backward_update_kernel, 2u, NULL, global_size, local_size, 0u, NULL, NULL) != CL_SUCCESS) goto train_failure;
             }
         }
 
@@ -11697,6 +11236,7 @@ bool fuzzy_neuron_opencl_train(
                 if (clEnqueueReadBuffer(cl->queue, cl->d_epoch_loss, CL_TRUE, 0u, sizeof(epoch_loss_sum), &epoch_loss_sum, 0u, NULL, NULL) != CL_SUCCESS) goto train_failure;
                 printf("Epoch %4u %s %.10f\n", (unsigned int)(epoch + 1u), error_fn == MSE ? "MSE" : "Huber", epoch_loss_sum / (float)normalization_count);
             }
+            clFlush(cl->queue);
         }
     }
 
@@ -13189,7 +12729,11 @@ bool fuzzy_neuron_decoupled_train(fuzzy_neuron_decoupled_model_t *model, const f
                 }
             }
         }
-        if (options->report_every != 0u && (((epoch + 1u) % options->report_every) == 0u || epoch + 1u == options->epochs)) printf("Epoch %4u Mamdani MSE %.10f\n", (unsigned int)(epoch + 1u), loss / (double)dataset->rows);
+        if (options->report_every != 0u && (((epoch + 1u) % options->report_every) == 0u || epoch + 1u == options->epochs)) 
+        {
+            printf("Epoch %4u Mamdani MSE %.10f\n", (unsigned int)(epoch + 1u), loss / (double)dataset->rows);
+            clFlush(cl->queue);
+        }
     }
     return true;
 #endif

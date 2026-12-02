@@ -7,21 +7,58 @@
 #define FUZZY_NEURON_DECOUPLED
 #define FUZZY_IMPLEMENTATION
 #include "fuzzy.h"
+#include <time.h>
 
 #ifndef FUZZY_NEURON_OPENCL
 #error FUZZY_NEURON_OPENCL must be enabled for this program
 #endif
 
-#include <dlfcn.h>
+#ifdef _WIN32
+  #define WIN32_LEAN_AND_MEAN
+  #define NOMINMAX
+  #include <windows.h>
+  #include <stdint.h>
+
+  #define RTLD_LAZY 0
+  #define RTLD_NOW  0
+  #define RTLD_LOCAL 0
+
+  static inline void *dlopen(const char *file, int mode) {
+      (void)mode;
+      return (void *)LoadLibraryA(file);
+  }
+
+  static inline void *dlsym(void *handle, const char *name) {
+      return (void *)(uintptr_t)GetProcAddress((HMODULE)handle, name);
+  }
+
+  static inline int dlclose(void *handle) {
+      return FreeLibrary((HMODULE)handle) ? 0 : -1;
+  }
+
+  static inline const char *dlerror(void) {
+      static char buf[256];
+      FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                     NULL, GetLastError(), 0, buf, sizeof(buf), NULL);
+      return buf;
+  }
+
+  #define FUZZY_MODEL_EXPORT __declspec(dllexport)
+  #define DEFAULT_PLUGIN "./fuzzy_model_rules.dll"
+#else
+  #include <dlfcn.h>
+  #define FUZZY_MODEL_EXPORT __attribute__((visibility("default")))
+  #define DEFAULT_PLUGIN "./fuzzy_model_rules.so"
+#endif
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define FUZZY_MODEL_PLUGIN_ABI 2u
-#define FUZZY_MODEL_EXPORT __attribute__((visibility("default")))
 #define OUTPUT_DIR "fuzzy-neuron-output"
-#define DEFAULT_PLUGIN "./fuzzy_model_rules.so"
+#define OUTPUT_DIR "fuzzy-neuron-output"
 #define DATASET_PATH "airfoil_self_noise.dat"
 #define MODEL_PATH OUTPUT_DIR "/airfoil_model.csv"
 #define MODEL_DATABASE_PATH OUTPUT_DIR "/airfoil_model.db"
@@ -33,9 +70,13 @@
 #define MODEL_SWEEP_PATH OUTPUT_DIR "/airfoil_model_sweep"
 #define TEST_SWEEP_PATH OUTPUT_DIR "/airfoil_test_sweep"
 
+#define CV_FOLDS 5u
+
+#define TRAIN_PERCENT 60u
 #define DATASET_ROWS 1503u
-#define TRAIN_ROWS 1202u
-#define TEST_ROWS 301u
+#define TRAIN_ROWS ((DATASET_ROWS * TRAIN_PERCENT) / 100u)
+#define TEST_ROWS (DATASET_ROWS - TRAIN_ROWS)
+
 #define INPUT_DIMENSIONS 5u
 #define OUTPUT_DIMENSIONS 1u
 #define OUTPUT_CONSEQUENT_COUNT 3u
@@ -45,18 +86,24 @@
 #define SPLIT_SEED 42u
 #define XAVIER_SEED 42u
 #define TRAIN_EPOCHS 1000u
-#define TRAIN_BATCH_SIZE 128u
+#define TRAIN_BATCH_SIZE TRAIN_ROWS
 #define TRAIN_REPORT_INTERVAL 10u
 #define TRAIN_LEARNING_RATE 0.001f
 #define TRAIN_ADAM_BETA1 0.9f
 #define TRAIN_ADAM_BETA2 0.999f
 #define TRAIN_ADAM_EPSILON 0.00000001f
-#define HIDDEN_WIDTH 64u
+#define HIDDEN_WIDTH 128u
 #define INTERPOLATION_STEP 0.10f
 
 #define RESPONSE_VOLTAGE_MINIMUM 0.0f
 #define RESPONSE_VOLTAGE_MAXIMUM 5.0f
 #define RESPONSE_VOLTAGE_STEP 0.01f
+
+static double t_sec(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
 
 typedef struct airfoil_scale
 {
@@ -148,6 +195,31 @@ static fuzzy_neuron_network_t *airfoil_model_create(void)
     CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
     CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
     CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+    CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+    CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+    CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+    CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+    CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+    CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+    CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+    CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+    CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+    CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+    CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+    CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+    CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+    CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+    CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+    CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+    CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+    CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+    CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+    CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+    CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+    CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+    CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+    CATCH_FAILS(fuzzy_neuron_add_layer, model, HIDDEN_WIDTH, FUZZY_NEURON_TANH);
+
     CATCH_FAILS(fuzzy_neuron_add_layer, model, OUTPUT_CONSEQUENT_COUNT, FUZZY_NEURON_SIGMOID);
     CATCH_FAILS(fuzzy_neuron_compile, model);
 
@@ -321,14 +393,11 @@ static void normalize_dataset(fuzzy_neuron_dataset_t *training, fuzzy_neuron_dat
         exit(EXIT_FAILURE);
     }
 
-    for (row = 0u; row < DATASET_ROWS; ++row)
+    for (row = 0u; row < training->rows; ++row)
     {
-        fuzzy_neuron_dataset_t *dataset = row < TRAIN_ROWS ? training : test;
-        size_t local_row = row < TRAIN_ROWS ? row : row - TRAIN_ROWS;
-
         for (dimension = 0u; dimension < INPUT_DIMENSIONS; ++dimension)
         {
-            size_t index = local_row * INPUT_DIMENSIONS + dimension;
+            size_t index = row * INPUT_DIMENSIONS + dimension;
             float range = scale->input_maximum[dimension] - scale->input_minimum[dimension];
 
             if (!(range > 0.0f))
@@ -337,10 +406,23 @@ static void normalize_dataset(fuzzy_neuron_dataset_t *training, fuzzy_neuron_dat
                 exit(EXIT_FAILURE);
             }
 
-            dataset->inputs[index] = (dataset->inputs[index] - scale->input_minimum[dimension]) / range;
+            training->inputs[index] = (training->inputs[index] - scale->input_minimum[dimension]) / range;
         }
 
-        dataset->targets[local_row] = (dataset->targets[local_row] - scale->target_minimum) / target_range;
+        training->targets[row] = (training->targets[row] - scale->target_minimum) / target_range;
+    }
+
+    for (row = 0u; row < test->rows; ++row)
+    {
+        for (dimension = 0u; dimension < INPUT_DIMENSIONS; ++dimension)
+        {
+            size_t index = row * INPUT_DIMENSIONS + dimension;
+            float range = scale->input_maximum[dimension] - scale->input_minimum[dimension];
+
+            test->inputs[index] = (test->inputs[index] - scale->input_minimum[dimension]) / range;
+        }
+
+        test->targets[row] = (test->targets[row] - scale->target_minimum) / target_range;
     }
 }
 
@@ -760,6 +842,7 @@ static void train(void)
     CATCH_FAILS(FUZZY_NEURON_MODEL_OPENCL_INIT, model, TRAIN_BATCH_SIZE, KERNEL_PATH);
     CATCH_FAILS(fuzzy_neuron_output_cache_create, &cache, training.rows, OUTPUT_CONSEQUENT_COUNT);
 
+    double t0 = t_sec();
     while (epoch < TRAIN_EPOCHS)
     {
         size_t chunk = TRAIN_EPOCHS - epoch > TRAIN_REPORT_INTERVAL ? TRAIN_REPORT_INTERVAL : TRAIN_EPOCHS - epoch;
@@ -783,6 +866,8 @@ static void train(void)
 
         print_training_state(model, epoch, loss, initial_mse, &checkpoint);
     }
+    double t1 = t_sec();
+
 
     fuzzy_neuron_checkpoint_restore(&checkpoint, model, &airfoil_output);
 
@@ -794,7 +879,12 @@ static void train(void)
 
     CATCH_FAILS(plot_final_memberships, model);
     CATCH_FAILS(plot_output_memberships, NULL);
+
+    double t2 = t_sec();
     CATCH_FAILS(plot_interpolation, model, &training, &test);
+    double t3 = t_sec();
+
+    printf("[TIMING] opencl_train=%.3fs  other=%.3fs  plot_interpolation=%.3fs\n", t1 - t0, t2 - t1, t3 - t2);
 
     printf("training_mse_initial=%.12g\n", initial_mse);
     printf("training_mse_final=%.12g\n", loss);
@@ -808,18 +898,231 @@ static void train(void)
     airfoil_plugin_unload(&plugin);
 }
 
+static void shuffle_order(size_t order[], size_t count, unsigned int seed)
+{
+    size_t row;
+    unsigned int state = seed;
+
+    for (row = 0u; row < count; ++row)
+    {
+        order[row] = row;
+    }
+
+    for (row = count; row > 1u; --row)
+    {
+        size_t selected;
+        size_t temporary;
+
+        state = state * 1664525u + 1013904223u;
+        selected = (size_t)state % row;
+        temporary = order[row - 1u];
+        order[row - 1u] = order[selected];
+        order[selected] = temporary;
+    }
+}
+
+static void split_fold(
+    const fuzzy_neuron_dataset_t *source,
+    const size_t order[],
+    size_t fold,
+    size_t k_folds,
+    fuzzy_neuron_dataset_t *training,
+    fuzzy_neuron_dataset_t *validation)
+{
+    size_t val_start = (fold * source->rows) / k_folds;
+    size_t val_end = ((fold + 1u) * source->rows) / k_folds;
+    size_t val_rows = val_end - val_start;
+    size_t train_rows = source->rows - val_rows;
+    size_t row;
+    size_t train_index = 0u;
+    size_t val_index = 0u;
+
+    FUZZY_NEURON_DATASET_ALLOCATE(*training, train_rows, INPUT_DIMENSIONS, OUTPUT_DIMENSIONS);
+    FUZZY_NEURON_DATASET_ALLOCATE(*validation, val_rows, INPUT_DIMENSIONS, OUTPUT_DIMENSIONS);
+
+    if (training->inputs == NULL || training->targets == NULL ||
+        validation->inputs == NULL || validation->targets == NULL)
+    {
+        fprintf(stderr, "Fold %zu allocation failed.\n", fold);
+        exit(EXIT_FAILURE);
+    }
+
+    for (row = 0u; row < source->rows; ++row)
+    {
+        size_t src_row = order[row];
+
+        if (row >= val_start && row < val_end)
+        {
+            memcpy(validation->inputs + val_index * INPUT_DIMENSIONS,
+                   source->inputs + src_row * INPUT_DIMENSIONS,
+                   INPUT_DIMENSIONS * sizeof(float));
+            validation->targets[val_index] = source->targets[src_row];
+            ++val_index;
+        }
+        else
+        {
+            memcpy(training->inputs + train_index * INPUT_DIMENSIONS,
+                   source->inputs + src_row * INPUT_DIMENSIONS,
+                   INPUT_DIMENSIONS * sizeof(float));
+            training->targets[train_index] = source->targets[src_row];
+            ++train_index;
+        }
+    }
+}
+
+static void cross_validate(void)
+{
+    fuzzy_neuron_dataset_t complete = {0};
+    fuzzy_neuron_loaded_plugin_t plugin = {0};
+    size_t order[DATASET_ROWS];
+    size_t fold;
+    double val_mse_sum = 0.0;
+    double val_mse_sq_sum = 0.0;
+    double val_mae_sum = 0.0;
+    double val_mae_sq_sum = 0.0;
+    double train_mse_sum = 0.0;
+
+    load_dataset(&complete);
+    shuffle_order(order, complete.rows, SPLIT_SEED);
+
+    plugin = airfoil_plugin_load();
+    if (plugin.api == NULL || plugin.api->create == NULL || plugin.api->destroy == NULL)
+    {
+        fprintf(stderr, "Invalid fuzzy-neuron plugin API.\n");
+        exit(EXIT_FAILURE);
+    }
+
+    printf("\n=== Running %u-Fold Cross-Validation (%u epochs/fold) ===\n",
+           (unsigned int)CV_FOLDS, (unsigned int)TRAIN_EPOCHS);
+
+    for (fold = 0u; fold < CV_FOLDS; ++fold)
+    {
+        fuzzy_neuron_dataset_t train_fold = {0};
+        fuzzy_neuron_dataset_t val_fold = {0};
+        fuzzy_neuron_dataset_t encoded = {0};
+        fuzzy_neuron_output_cache_t cache = {0};
+        fuzzy_neuron_checkpoint_t checkpoint = {0};
+        fuzzy_neuron_network_t *model;
+        airfoil_scale_t scale;
+        size_t epoch = 0u;
+        double initial_val_mse;
+        double final_train_mse;
+        double final_val_mse;
+        double final_val_mae;
+
+        split_fold(&complete, order, fold, CV_FOLDS, &train_fold, &val_fold);
+        normalize_dataset(&train_fold, &val_fold, &scale);
+
+        /* Reset global affine calibration before each fold */
+        airfoil_output.gain = 1.0f;
+        airfoil_output.bias = 0.0f;
+
+        model = plugin.api->create();
+        if (model == NULL)
+        {
+            fprintf(stderr, "Failed to create model for fold %zu.\n", fold);
+            exit(EXIT_FAILURE);
+        }
+
+        FUZZY_NEURON_XAVIER_INIT(model, XAVIER_SEED);
+        CATCH_FAILS(fuzzy_neuron_dataset_encode_targets, &encoded, &train_fold, &airfoil_output);
+
+        initial_val_mse = dataset_metric(model, &val_fold, false);
+        CATCH_FAILS(fuzzy_neuron_checkpoint_create, &checkpoint, model, sizeof(airfoil_output), initial_val_mse);
+        fuzzy_neuron_checkpoint_capture(&checkpoint, model, &airfoil_output, 0u, initial_val_mse);
+
+        CATCH_FAILS(FUZZY_NEURON_MODEL_OPENCL_INIT, model, TRAIN_BATCH_SIZE, KERNEL_PATH);
+        CATCH_FAILS(fuzzy_neuron_output_cache_create, &cache, train_fold.rows, OUTPUT_CONSEQUENT_COUNT);
+
+        while (epoch < TRAIN_EPOCHS)
+        {
+            size_t chunk = TRAIN_EPOCHS - epoch > TRAIN_REPORT_INTERVAL ? TRAIN_REPORT_INTERVAL : TRAIN_EPOCHS - epoch;
+            fuzzy_neuron_train_options_t options = FUZZY_NEURON_TRAIN_OPTIONS_ADAM_CUSTOM(
+                chunk, TRAIN_BATCH_SIZE, TRAIN_LEARNING_RATE, 0u,
+                TRAIN_ADAM_BETA1, TRAIN_ADAM_BETA2, TRAIN_ADAM_EPSILON, epoch == 0u);
+            double val_mse;
+
+            CATCH_FAILS(FUZZY_NEURON_MODEL_OPENCL_TRAIN, model, &encoded, &options, MSE);
+            epoch += chunk;
+
+            /* Fit affine calibration strictly on train_fold, checkpoint strictly on val_fold */
+            CATCH_FAILS(fuzzy_neuron_output_cache_refresh, &cache, model, &train_fold, &airfoil_output);
+            CATCH_FAILS(fuzzy_neuron_output_fit_affine, &airfoil_output, &cache, train_fold.targets);
+
+            val_mse = dataset_metric(model, &val_fold, false);
+            if (val_mse < checkpoint.loss)
+            {
+                fuzzy_neuron_checkpoint_capture(&checkpoint, model, &airfoil_output, epoch, val_mse);
+            }
+        }
+
+        fuzzy_neuron_checkpoint_restore(&checkpoint, model, &airfoil_output);
+
+        final_train_mse = dataset_metric(model, &train_fold, false);
+        final_val_mse = dataset_metric(model, &val_fold, false);
+        final_val_mae = dataset_metric(model, &val_fold, true);
+
+        printf("[CV Fold %zu/%u] best_epoch=%zu train_mse=%.8g val_mse=%.8g val_mae=%.8g\n",
+               fold + 1u, (unsigned int)CV_FOLDS, checkpoint.epoch,
+               final_train_mse, final_val_mse, final_val_mae);
+        fflush(stdout);
+
+        train_mse_sum += final_train_mse;
+        val_mse_sum += final_val_mse;
+        val_mse_sq_sum += final_val_mse * final_val_mse;
+        val_mae_sum += final_val_mae;
+        val_mae_sq_sum += final_val_mae * final_val_mae;
+
+        fuzzy_neuron_output_cache_free(&cache);
+        fuzzy_neuron_checkpoint_free(&checkpoint);
+        fuzzy_neuron_dataset_free(&train_fold);
+        fuzzy_neuron_dataset_free(&val_fold);
+        fuzzy_neuron_dataset_free(&encoded);
+        plugin.api->destroy(model);
+    }
+
+    {
+        double mean_train_mse = train_mse_sum / (double)CV_FOLDS;
+        double mean_val_mse = val_mse_sum / (double)CV_FOLDS;
+        double var_val_mse = val_mse_sq_sum / (double)CV_FOLDS - mean_val_mse * mean_val_mse;
+        double mean_val_mae = val_mae_sum / (double)CV_FOLDS;
+        double var_val_mae = val_mae_sq_sum / (double)CV_FOLDS - mean_val_mae * mean_val_mae;
+
+        printf("\n=== %u-Fold CV Summary ===\n", (unsigned int)CV_FOLDS);
+        printf("train_mse_mean = %.10g\n", mean_train_mse);
+        printf("val_mse        = %.10g +/- %.10g\n", mean_val_mse, sqrt(var_val_mse > 0.0 ? var_val_mse : 0.0));
+        printf("val_mae        = %.10g +/- %.10g\n", mean_val_mae, sqrt(var_val_mae > 0.0 ? var_val_mae : 0.0));
+    }
+
+    fuzzy_neuron_dataset_free(&complete);
+    airfoil_plugin_unload(&plugin);
+}
+
+#define TIMING(call)                                                        \
+    do                                                                      \
+    {                                                                       \
+        fprintf(stderr, "[TIMING] %s started...\n", #call);                 \
+        fflush(stderr);                                                     \
+        double t_start_ = t_sec();                                          \
+        call;                                                               \
+        double t_end_ = t_sec();                                            \
+        fprintf(stderr, "[TIMING] %s=%.3fs\n", #call, t_end_ - t_start_);   \
+        fflush(stderr);                                                     \
+    } while (0)
+
+
 int main(void)
 {
-    train();
-    unsigned int choice;
+    unsigned int choice = 0u;
 
     for (;;)
     {
         printf("\nAirfoil Explicit-Rule Fuzzy-Neuron CLI\n");
         printf("=======================================\n");
         printf("1. Train or continue training\n");
-        printf("2. Load database and predict from raw inputs\n");
-        printf("3. Exit\n");
+        printf("2. CV K-fold Train\n");
+        printf("3. Load database and predict from raw inputs\n");
+        printf("4. Exit\n");
         printf("Select mode: ");
         fflush(stdout);
 
@@ -831,19 +1134,23 @@ int main(void)
 
         if (choice == 1u)
         {
-            train();
+            TIMING(train());
         }
         else if (choice == 2u)
         {
-            predict_cli();
+            TIMING(cross_validate());
         }
         else if (choice == 3u)
+        {
+            TIMING(predict_cli());
+        }
+        else if (choice == 4u)
         {
             break;
         }
         else
         {
-            fprintf(stderr, "Unknown mode %u. Expected 1, 2, or 3.\n", choice);
+            fprintf(stderr, "Unknown mode %u. Expected 1, 2, 3, or 4.\n", choice);
         }
     }
 
