@@ -1351,7 +1351,7 @@ GPU:         Intel HD Graphics 620
 Device:      Intel(R) Graphics [0x5916]
 Runtime:     Intel OpenCL Legacy 24.35
 API:         OpenCL 1.2
-Environment: Ubuntu / WSL2
+Environment: Ubuntu 26.04 / WSL2
 ```
 
 The Intel runtime used here is a legacy runtime. The setup is hardware-specific and should not be presented as a universal OpenCL installation process.

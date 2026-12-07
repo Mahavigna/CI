@@ -4,7 +4,6 @@
 #include <string.h>
 
 #include "pico/stdlib.h"
-#include "hardware/adc.h"
 #include "hardware/pwm.h"
 
 #define FUZZY_MAX_RULES 32u
@@ -26,8 +25,9 @@
 #define RESPONSE_VOLTAGE_MAXIMUM 5.0f
 #define RESPONSE_VOLTAGE_STEP 0.05f
 
-#define PWM_OUTPUT_PIN 15u
-#define PWM_WRAP_MAX 1000u
+#define SIGNAL_OUT_PIN 1u   // GP1: Creates outgoing PWM signal
+#define SIGNAL_IN_PIN  2u   // GP2: Receives incoming signal (jumper GP1 -> GP2)
+#define PWM_WRAP_MAX   1000u
 
 /* ==========================================================
  * Membership functions (Output & Deployment Voltage)
@@ -81,42 +81,53 @@ static float decode_output_cog(const pico_output_pipeline_t *pipeline, const flo
 }
 
 /* ==========================================================
- * GPIO / ADC / PWM Hardware Abstraction Layer (HAL)
+ * GPIO HAL: GP1 Output Generator -> GP2 Receiver Input
  * ========================================================== */
 static void hal_init(void)
 {
-    adc_init();
-    adc_gpio_init(26u); // ADC0 -> frequency
-    adc_gpio_init(27u); // ADC1 -> attack angle
-    adc_gpio_init(28u); // ADC2 -> chord length
-
-    gpio_set_function(PWM_OUTPUT_PIN, GPIO_FUNC_PWM);
-    uint slice = pwm_gpio_to_slice_num(PWM_OUTPUT_PIN);
+    // GP1: PWM output signal (~125 kHz carrier so GP2 oversamples cleanly)
+    gpio_set_function(SIGNAL_OUT_PIN, GPIO_FUNC_PWM);
+    uint slice = pwm_gpio_to_slice_num(SIGNAL_OUT_PIN);
     pwm_set_wrap(slice, PWM_WRAP_MAX);
     pwm_set_enabled(slice, true);
+
+    // GP2: Digital receiver input (pull-down prevents floating drift if wire is unplugged!)
+    gpio_init(SIGNAL_IN_PIN);
+    gpio_set_dir(SIGNAL_IN_PIN, GPIO_IN);
+    gpio_pull_down(SIGNAL_IN_PIN);
 }
 
-static float hal_read_adc_norm(uint channel)
+static void hal_write_gp1_signal(float level_0_to_1)
 {
-    adc_select_input(channel);
-    return (float)adc_read() / 4095.0f;
+    if (level_0_to_1 < 0.0f) level_0_to_1 = 0.0f;
+    if (level_0_to_1 > 1.0f) level_0_to_1 = 1.0f;
+    pwm_set_gpio_level(SIGNAL_OUT_PIN, (uint16_t)(level_0_to_1 * (float)PWM_WRAP_MAX));
 }
 
-static void hal_read_normalized_inputs(float normalized_inputs[INPUT_DIMENSIONS])
+// Measures the real incoming signal duty cycle on GP2 over 2000 fast samples (~1.5 ms)
+static float hal_read_gp2_signal(void)
 {
-    normalized_inputs[0] = hal_read_adc_norm(0u); // frequency
-    normalized_inputs[1] = hal_read_adc_norm(1u); // attack
-    normalized_inputs[2] = hal_read_adc_norm(2u); // chord
-    normalized_inputs[3] = 0.5f;                  // velocity
-    normalized_inputs[4] = 0.5f;                  // displacement
+    uint32_t high_count = 0u;
+    const uint32_t samples = 2000u;
+    for (uint32_t i = 0u; i < samples; ++i)
+    {
+        if (gpio_get(SIGNAL_IN_PIN)) high_count++;
+        busy_wait_us_32(1u);
+    }
+    return (float)high_count / (float)samples;
 }
 
-static void hal_write_voltage(float voltage_0_to_5v)
+static void hal_read_normalized_inputs(float normalized_inputs[INPUT_DIMENSIONS], float *gp2_signal_out)
 {
-    float duty = voltage_0_to_5v / RESPONSE_VOLTAGE_MAXIMUM;
-    if (duty < 0.0f) duty = 0.0f;
-    if (duty > 1.0f) duty = 1.0f;
-    pwm_set_gpio_level(PWM_OUTPUT_PIN, (uint16_t)(duty * (float)PWM_WRAP_MAX));
+    float rx = hal_read_gp2_signal();
+    *gp2_signal_out = rx;
+
+    // Feed real GP2 receiver signal into frequency input (and keep other 4 inputs fixed/deterministic)
+    normalized_inputs[0] = rx;   // frequency (live from GP2)
+    normalized_inputs[1] = 0.3f; // attack (fixed baseline)
+    normalized_inputs[2] = 0.5f; // chord (fixed baseline)
+    normalized_inputs[3] = 0.6f; // velocity (fixed baseline)
+    normalized_inputs[4] = 0.2f; // displacement (fixed baseline)
 }
 
 /* ==========================================================
@@ -241,29 +252,42 @@ int main(void)
 
     float normalized_inputs[INPUT_DIMENSIONS];
     float activations[OUTPUT_CONSEQUENT_COUNT];
+    float gp1_tx_signal = 0.0f;
+    float tx_step = 0.05f;
     uint32_t tick = 0u;
 
     while (true)
     {
-        hal_read_normalized_inputs(normalized_inputs);
+        // 1. Generate real test signal on GP1 (sweeps 0.0 -> 1.0 -> 0.0)
+        hal_write_gp1_signal(gp1_tx_signal);
+        sleep_ms(5);
 
+        // 2. Receive live signal on GP2 (if GP1->GP2 wire is unplugged, pull-down reads 0.000)
+        float gp2_rx_signal = 0.0f;
+        hal_read_normalized_inputs(normalized_inputs, &gp2_rx_signal);
+
+        // 3. Run Fuzzy-Neuron inference on the received GP2 signal
         if (fuzzy_neuron_predict(model, normalized_inputs, activations))
         {
             float calibrated_cog = decode_output_cog(&airfoil_output, activations);
             float physical_spl = AIRFOIL_TGT_MIN + calibrated_cog * (AIRFOIL_TGT_MAX - AIRFOIL_TGT_MIN);
             float voltage = compute_response_voltage(activations);
-
-            hal_write_voltage(voltage);
-
+            
             if (++tick % 5u == 0u)
             {
-                printf("SPL=%.3f dB | COG=%.4f | V=%.3f V | act=[%.2f, %.2f, %.2f]\r\n",
-                       physical_spl, calibrated_cog, voltage,
-                       activations[0], activations[1], activations[2]);
+                printf("GP1_TX=%.2f -> GP2_RX=%.3f | SPL=%.3f dB | COG=%.4f | RespV=%.3f V | act=[%.2f, %.2f, %.2f]\r\n",
+                gp1_tx_signal, gp2_rx_signal,
+                physical_spl, calibrated_cog, voltage,
+                activations[0], activations[1], activations[2]);
                 fflush(stdout);
+
+                // Step the GP1 generator signal each print cycle so you can see real response changes
+                gp1_tx_signal += tx_step;
+                
+                if (gp1_tx_signal >= 1.0f) { gp1_tx_signal = 1.0f; tx_step = -0.05f; }
+                if (gp1_tx_signal <= 0.0f) { gp1_tx_signal = 0.0f; tx_step =  0.05f; }
             }
         }
-
         sleep_ms(50);
     }
 }
