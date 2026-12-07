@@ -1342,9 +1342,9 @@ OpenCL support is desktop-only. It is not compiled into:
 
 The embedded path continues to use ordinary CPU inference.
 
-### Tested Intel environment
+### Minimum Intel environment
 
-The currently tested OpenCL route is specifically:
+The currently minimum supported OpenCL route is specifically:
 
 ```text
 GPU:         Intel HD Graphics 620

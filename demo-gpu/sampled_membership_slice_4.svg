@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="600" viewBox="0 0 900 600">
+<rect x="0" y="0" width="900" height="600" fill="white" />
+<text x="450" y="35" text-anchor="middle" font-family="sans-serif" font-size="22" font-weight="bold" fill="black">Sampled Membership: Material quality Slice</text>
+<line x1="80" y1="520.00" x2="820" y2="520.00" stroke="#dddddd" stroke-width="1" />
+<text x="70" y="520.00" text-anchor="end" dominant-baseline="middle" font-family="sans-serif" font-size="12" fill="black">0.0</text>
+<line x1="80" y1="476.00" x2="820" y2="476.00" stroke="#dddddd" stroke-width="1" />
+<text x="70" y="476.00" text-anchor="end" dominant-baseline="middle" font-family="sans-serif" font-size="12" fill="black">0.1</text>
+<line x1="80" y1="432.00" x2="820" y2="432.00" stroke="#dddddd" stroke-width="1" />
+<text x="70" y="432.00" text-anchor="end" dominant-baseline="middle" font-family="sans-serif" font-size="12" fill="black">0.2</text>
+<line x1="80" y1="388.00" x2="820" y2="388.00" stroke="#dddddd" stroke-width="1" />
+<text x="70" y="388.00" text-anchor="end" dominant-baseline="middle" font-family="sans-serif" font-size="12" fill="black">0.3</text>
+<line x1="80" y1="344.00" x2="820" y2="344.00" stroke="#dddddd" stroke-width="1" />
+<text x="70" y="344.00" text-anchor="end" dominant-baseline="middle" font-family="sans-serif" font-size="12" fill="black">0.4</text>
+<line x1="80" y1="300.00" x2="820" y2="300.00" stroke="#dddddd" stroke-width="1" />
+<text x="70" y="300.00" text-anchor="end" dominant-baseline="middle" font-family="sans-serif" font-size="12" fill="black">0.5</text>
+<line x1="80" y1="256.00" x2="820" y2="256.00" stroke="#dddddd" stroke-width="1" />
+<text x="70" y="256.00" text-anchor="end" dominant-baseline="middle" font-family="sans-serif" font-size="12" fill="black">0.6</text>
+<line x1="80" y1="212.00" x2="820" y2="212.00" stroke="#dddddd" stroke-width="1" />
+<text x="70" y="212.00" text-anchor="end" dominant-baseline="middle" font-family="sans-serif" font-size="12" fill="black">0.7</text>
+<line x1="80" y1="168.00" x2="820" y2="168.00" stroke="#dddddd" stroke-width="1" />
+<text x="70" y="168.00" text-anchor="end" dominant-baseline="middle" font-family="sans-serif" font-size="12" fill="black">0.8</text>
+<line x1="80" y1="124.00" x2="820" y2="124.00" stroke="#dddddd" stroke-width="1" />
+<text x="70" y="124.00" text-anchor="end" dominant-baseline="middle" font-family="sans-serif" font-size="12" fill="black">0.9</text>
+<line x1="80" y1="80.00" x2="820" y2="80.00" stroke="#dddddd" stroke-width="1" />
+<text x="70" y="80.00" text-anchor="end" dominant-baseline="middle" font-family="sans-serif" font-size="12" fill="black">1.0</text>
+<line x1="80.00" y1="80" x2="80.00" y2="520" stroke="#eeeeee" stroke-width="1" />
+<text x="80.00" y="542" text-anchor="middle" font-family="sans-serif" font-size="12" fill="black">0.0</text>
+<line x1="154.00" y1="80" x2="154.00" y2="520" stroke="#eeeeee" stroke-width="1" />
+<text x="154.00" y="542" text-anchor="middle" font-family="sans-serif" font-size="12" fill="black">10.0</text>
+<line x1="228.00" y1="80" x2="228.00" y2="520" stroke="#eeeeee" stroke-width="1" />
+<text x="228.00" y="542" text-anchor="middle" font-family="sans-serif" font-size="12" fill="black">20.0</text>
+<line x1="302.00" y1="80" x2="302.00" y2="520" stroke="#eeeeee" stroke-width="1" />
+<text x="302.00" y="542" text-anchor="middle" font-family="sans-serif" font-size="12" fill="black">30.0</text>
+<line x1="376.00" y1="80" x2="376.00" y2="520" stroke="#eeeeee" stroke-width="1" />
+<text x="376.00" y="542" text-anchor="middle" font-family="sans-serif" font-size="12" fill="black">40.0</text>
+<line x1="450.00" y1="80" x2="450.00" y2="520" stroke="#eeeeee" stroke-width="1" />
+<text x="450.00" y="542" text-anchor="middle" font-family="sans-serif" font-size="12" fill="black">50.0</text>
+<line x1="524.00" y1="80" x2="524.00" y2="520" stroke="#eeeeee" stroke-width="1" />
+<text x="524.00" y="542" text-anchor="middle" font-family="sans-serif" font-size="12" fill="black">60.0</text>
+<line x1="598.00" y1="80" x2="598.00" y2="520" stroke="#eeeeee" stroke-width="1" />
+<text x="598.00" y="542" text-anchor="middle" font-family="sans-serif" font-size="12" fill="black">70.0</text>
+<line x1="672.00" y1="80" x2="672.00" y2="520" stroke="#eeeeee" stroke-width="1" />
+<text x="672.00" y="542" text-anchor="middle" font-family="sans-serif" font-size="12" fill="black">80.0</text>
+<line x1="746.00" y1="80" x2="746.00" y2="520" stroke="#eeeeee" stroke-width="1" />
+<text x="746.00" y="542" text-anchor="middle" font-family="sans-serif" font-size="12" fill="black">90.0</text>
+<line x1="820.00" y1="80" x2="820.00" y2="520" stroke="#eeeeee" stroke-width="1" />
+<text x="820.00" y="542" text-anchor="middle" font-family="sans-serif" font-size="12" fill="black">100.0</text>
+<line x1="80" y1="520" x2="820" y2="520" stroke="black" stroke-width="2" />
+<line x1="80" y1="80" x2="80" y2="520" stroke="black" stroke-width="2" />
+<text x="450" y="580" text-anchor="middle" font-family="sans-serif" font-size="15" fill="black">Input value</text>
+<text x="22" y="300" text-anchor="middle" font-family="sans-serif" font-size="15" fill="black" transform="rotate(-90 22 300)">Membership</text>
+<polyline fill="none" stroke="#7c3aed" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" points="80.00,256.55 83.70,256.86 87.40,257.18 91.10,257.50 94.80,257.82 98.50,258.15 102.20,258.49 105.90,258.83 109.60,259.17 113.30,259.52 117.00,259.88 120.70,260.24 124.40,260.60 128.10,260.97 131.80,261.34 135.50,261.72 139.20,262.10 142.90,262.49 146.60,262.88 150.30,263.27 154.00,263.67 157.70,264.08 161.40,264.49 165.10,264.90 168.80,265.31 172.50,265.73 176.20,266.16 179.90,266.59 183.60,267.02 187.30,267.45 191.00,267.89 194.70,268.33 198.40,268.78 202.10,269.23 205.80,269.68 209.50,270.14 213.20,270.60 216.90,271.06 220.60,271.52 224.30,271.99 228.00,272.46 231.70,272.94 235.40,273.41 239.10,273.89 242.80,274.37 246.50,274.86 250.20,275.35 253.90,275.83 257.60,276.32 261.30,276.82 265.00,277.31 268.70,277.81 272.40,278.31 276.10,278.81 279.80,279.31 283.50,279.81 287.20,280.32 290.90,280.83 294.60,281.33 298.30,281.84 302.00,282.35 305.70,282.86 309.40,283.38 313.10,283.89 316.80,284.40 320.50,284.92 324.20,285.43 327.90,285.95 331.60,286.46 335.30,286.98 339.00,287.50 342.70,288.01 346.40,288.53 350.10,289.04 353.80,289.56 357.50,290.08 361.20,290.59 364.90,291.11 368.60,291.62 372.30,292.13 376.00,292.65 379.70,293.16 383.40,293.67 387.10,294.18 390.80,294.68 394.50,295.19 398.20,295.70 401.90,296.20 405.60,296.70 409.30,297.20 413.00,297.70 416.70,298.19 420.40,298.68 424.10,299.17 427.80,299.66 431.50,300.14 435.20,300.62 438.90,301.10 442.60,301.58 446.30,302.05 450.00,302.51 453.70,302.98 457.40,303.44 461.10,303.89 464.80,304.34 468.50,304.79 472.20,305.23 475.90,305.66 479.60,306.09 483.30,306.52 487.00,306.94 490.70,307.35 494.40,307.76 498.10,308.16 501.80,308.55 505.50,308.94 509.20,309.32 512.90,309.69 516.60,310.06 520.30,310.42 524.00,310.77 527.70,311.11 531.40,311.45 535.10,311.78 538.80,312.10 542.50,312.41 546.20,312.71 549.90,313.00 553.60,313.29 557.30,313.56 561.00,313.83 564.70,314.08 568.40,314.33 572.10,314.57 575.80,314.80 579.50,315.01 583.20,315.22 586.90,315.42 590.60,315.61 594.30,315.78 598.00,315.95 601.70,316.11 605.40,316.25 609.10,316.39 612.80,316.52 616.50,316.63 620.20,316.74 623.90,316.83 627.60,316.92 631.30,316.99 635.00,317.06 638.70,317.11 642.40,317.15 646.10,317.19 649.80,317.21 653.50,317.23 657.20,317.23 660.90,317.23 664.60,317.21 668.30,317.19 672.00,317.16 675.70,317.12 679.40,317.07 683.10,317.01 686.80,316.94 690.50,316.86 694.20,316.78 697.90,316.69 701.60,316.59 705.30,316.48 709.00,316.37 712.70,316.24 716.40,316.11 720.10,315.98 723.80,315.84 727.50,315.69 731.20,315.53 734.90,315.37 738.60,315.20 742.30,315.03 746.00,314.85 749.70,314.67 753.40,314.48 757.10,314.29 760.80,314.09 764.50,313.89 768.20,313.68 771.90,313.47 775.60,313.26 779.30,313.04 783.00,312.82 786.70,312.60 790.40,312.37 794.10,312.14 797.80,311.90 801.50,311.67 805.20,311.43 808.90,311.19 812.60,310.95 816.30,310.71 820.00,310.46" />
+</svg>
