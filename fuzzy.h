@@ -438,17 +438,21 @@ float fuzzy_rules_cog(const fuzzy_rules_t *rules, float lower, float upper, floa
  * The platform C runtime supplies the linked definitions.
  * ========================================================== */
 
-#if defined(_MSC_VER)
-typedef unsigned char bool;
-#else
-typedef _Bool bool;
-#endif
+#if !defined(__bool_true_false_are_defined) && !defined(__cplusplus)
+    #if defined(_MSC_VER)
+        typedef unsigned char bool;
+    #else
+        typedef _Bool bool;
+    #endif
 
 #define true 1
 #define false 0
 
+#endif
+
+
 #ifndef NULL
-#define NULL ((void *)0)
+    #define NULL ((void *)0)
 #endif
 
 /* ==========================================================
@@ -517,6 +521,13 @@ extern FILE *__stdinp;
 #define RAND_MAX 2147483647
 #endif
 
+#elif defined(_STDIO_H_)
+
+#define FUZZY_CDECL
+#define FUZZY_STDERR (stderr)
+#define FUZZY_STDOUT (stdout)
+#define FUZZY_STDIN (stdin)
+
 #else
 
 typedef struct _IO_FILE FILE;
@@ -542,6 +553,7 @@ extern FILE *stdin;
  * ========================================================== */
 
 extern int FUZZY_CDECL printf(const char *, ...);
+#if !defined(_STDIO_H_)
 extern int FUZZY_CDECL fprintf(FILE *, const char *, ...);
 extern int FUZZY_CDECL snprintf(char *, size_t, const char *, ...);
 extern int FUZZY_CDECL scanf(const char *, ...);
@@ -555,6 +567,7 @@ extern int FUZZY_CDECL fclose(FILE *);
 extern int FUZZY_CDECL ferror(FILE *);
 extern int FUZZY_CDECL fputc(int, FILE *);
 extern int FUZZY_CDECL fputs(const char *, FILE *);
+#endif
 
 /* ==========================================================
  * Dynamic memory
@@ -7483,9 +7496,11 @@ extern int FUZZY_CDECL strncmp(const char *, const char *, size_t);
 extern float FUZZY_CDECL strtof(const char *, char **);
 extern char *FUZZY_CDECL fgets(char *, int, FILE *);
 extern size_t FUZZY_CDECL fread(void *, size_t, size_t, FILE *);
+#if !defined(_STDIO_H_)
 extern int FUZZY_CDECL fseek(FILE *, long, int);
 extern long FUZZY_CDECL ftell(FILE *);
 extern void FUZZY_CDECL rewind(FILE *);
+#endif
 extern float FUZZY_CDECL tanhf(float);
 extern float FUZZY_CDECL sqrtf(float);
 #ifndef SEEK_END
