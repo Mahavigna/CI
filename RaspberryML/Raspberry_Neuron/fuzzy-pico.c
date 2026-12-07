@@ -204,6 +204,8 @@ static fuzzy_neuron_network_t *airfoil_pico_create_and_load(void)
 
     memcpy(model->biases, AIRFOIL_BIASES, sizeof(AIRFOIL_BIASES));
     memcpy(model->premise_parameters, AIRFOIL_PREMISE_PARAMS, sizeof(AIRFOIL_PREMISE_PARAMS));
+    model->trainable_fuzzy = true;
+
     airfoil_output.gain = AIRFOIL_OUT_GAIN;
     airfoil_output.bias = AIRFOIL_OUT_BIAS;
 
