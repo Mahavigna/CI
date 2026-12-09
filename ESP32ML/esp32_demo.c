@@ -4,7 +4,7 @@
 #define FUZZY_MAX_RULES 32u
 #define FUZZY_MAX_VALUES 16u
 
-#include "fuzzy.h"
+#include "../fuzzy.h"
 
 typedef struct FuzzyEsp32Result {
     float temperature;

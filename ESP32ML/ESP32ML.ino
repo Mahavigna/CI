@@ -558,7 +558,7 @@ void setup()
     );
 
     Serial.println(
-        "fuzzy.h full CPU backend on ESP32-S3"
+        "fuzzy.h full CPU backend on ESP32"
     );
 
     Serial.println(
@@ -616,7 +616,7 @@ void setup()
         );
 
     print_header(
-        "Final ESP32-S3 fuzzy.h result"
+        "Final ESP32 fuzzy.h result"
     );
 
     Serial.printf(
@@ -656,14 +656,14 @@ void setup()
         Serial.println();
 
         Serial.println(
-            "[PASS] fuzzy.h full CPU DSL completed on ESP32-S3"
+            "[PASS] fuzzy.h full CPU DSL completed on ESP32"
         );
     }
     else {
         Serial.println();
 
         Serial.println(
-            "[FAIL] One or more fuzzy.h ESP32-S3 tests failed"
+            "[FAIL] One or more fuzzy.h ESP32 tests failed"
         );
     }
 
@@ -674,7 +674,6 @@ void setup()
 
 void loop()
 {
-    delay(
-        1000
-    );
+    delay(5000);
+    Serial.println("[ALIVE] ESP32 idle in loop() - press EN/RST to re-run tests");
 }
