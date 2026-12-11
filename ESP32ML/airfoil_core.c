@@ -5,12 +5,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(ARDUINO) || defined(ESP_PLATFORM)
 #define FUZZY_ESP32
+#endif
+
 #define FUZZY_MAX_RULES 32u
 #define FUZZY_MAX_VALUES 16u
 #define FUZZY_NEURON_MAX_EXPRESSIONS 256u
 #define FUZZY_IMPLEMENTATION
-#include "fuzzy.h"
+#include "../fuzzy.h"
 #include "airfoil_weights.h"
 
 #define INPUT_DIMENSIONS 5u
@@ -161,7 +164,6 @@ bool airfoil_core_init(void)
         return false;
     }
 
-
     model->weights = (float *)AIRFOIL_WEIGHTS;
     model->biases = calloc(model->bias_count, sizeof(float));
     model->activations = calloc(model->neuron_count, sizeof(float));
@@ -186,17 +188,9 @@ unsigned int airfoil_core_weight_count(void)
     return g_model ? (unsigned int)g_model->weight_count : 0u;
 }
 
-bool airfoil_core_predict_step(float rx_signal, airfoil_step_result_t *out)
+bool airfoil_core_predict_step_5d(const float normalized_inputs[INPUT_DIMENSIONS], airfoil_step_result_t *out)
 {
-    if (g_model == NULL || out == NULL) return false;
-
-    float normalized_inputs[INPUT_DIMENSIONS] = {
-        rx_signal,
-        0.3f,
-        0.5f,
-        0.6f,
-        0.2f
-    };
+    if (g_model == NULL || normalized_inputs == NULL || out == NULL) return false;
 
     if (!fuzzy_neuron_predict(g_model, normalized_inputs, out->activations)) {
         return false;
@@ -207,3 +201,50 @@ bool airfoil_core_predict_step(float rx_signal, airfoil_step_result_t *out)
     out->response_voltage = compute_response_voltage(out->activations);
     return true;
 }
+
+bool airfoil_core_predict_step(float rx_signal, airfoil_step_result_t *out)
+{
+    float normalized_inputs[INPUT_DIMENSIONS] = {
+        rx_signal,
+        0.3f,
+        0.5f,
+        0.6f,
+        0.2f
+    };
+    return airfoil_core_predict_step_5d(normalized_inputs, out);
+}
+
+#ifndef FUZZY_ESP32
+
+static float (*g_live_esp32_eval)(const float inputs[5]) = NULL;
+
+void airfoil_core_set_live_evaluator(float (*fn)(const float inputs[5]))
+{
+    g_live_esp32_eval = fn;
+}
+
+static float eval_live_esp32_point(const float inputs[], size_t input_count, float cog_step)
+{
+    (void)input_count;
+    (void)cog_step;
+    return g_live_esp32_eval ? g_live_esp32_eval(inputs) : 0.0f;
+}
+
+bool airfoil_core_run_live_sweep(void)
+{
+    return FUZZY_COG_SWEEP_RANGE(
+        "airfoil_esp32_live_sweep",
+        "Airfoil Live ESP32 Sweep",
+        eval_live_esp32_point,
+        OUTPUT_STEP,
+        OUTPUT_MINIMUM,
+        OUTPUT_MAXIMUM,
+        FUZZY_SWEEP_DIMENSION("frequency",    0.0f, 1.0f, 0.10f),
+        FUZZY_SWEEP_DIMENSION("attack",       0.0f, 1.0f, 0.10f),
+        FUZZY_SWEEP_DIMENSION("chord",        0.0f, 1.0f, 0.50f),
+        FUZZY_SWEEP_DIMENSION("velocity",     0.0f, 1.0f, 0.50f),
+        FUZZY_SWEEP_DIMENSION("displacement", 0.0f, 1.0f, 0.50f)
+    );
+}
+
+#endif

@@ -8,9 +8,23 @@ REPO_ROOT="$(pwd)"
 
 export PATH="$HOME/.local/bin:$PATH"
 
+# Parse mode flag (--sim | -s | sim) and collect positional args
+SIM_MODE=0
+ARGS=()
+for arg in "$@"; do
+    case "$arg" in
+        --sim|-s|sim)
+            SIM_MODE=1
+            ;;
+        *)
+            ARGS+=("$arg")
+            ;;
+    esac
+done
+set -- "${ARGS[@]}"
+
 # Helper: Auto-bind & attach CH340 (1a86:7523) from Windows into WSL
 attach_esp32() {
-    # Strip Windows \r characters so BUSID and state checks never break
     local usb_list
     usb_list=$("$USBIPD" list 2>/dev/null | tr -d '\r' | grep -E "1a86:7523" || true)
 
@@ -31,9 +45,11 @@ attach_esp32() {
     done
 }
 
-# 0. Trigger USB attachment right away so it enumerates while we stage & compile
-echo "==> Checking & attaching ESP32 CH340 (1a86:7523)..."
-attach_esp32 || true
+# 0. Trigger USB attachment right away only when targeting hardware
+if [ "$SIM_MODE" -eq 0 ]; then
+    echo "==> Checking & attaching ESP32 CH340 (1a86:7523)..."
+    attach_esp32 || true
+fi
 
 # 1. Resolve target .ino file (explicit file path -> dir with .ino -> most recently modified .ino)
 if [ -n "$1" ] && [ -f "$1" ]; then
@@ -46,7 +62,7 @@ else
 fi
 
 if [ -z "$INO_FILE" ] || [ ! -f "$INO_FILE" ]; then
-    echo "ERROR: No .ino file found! Usage: ./esp32.sh path/to/sketch.ino"
+    echo "ERROR: No .ino file found! Usage: ./esp32.sh [--sim] path/to/sketch.ino [extra.c ...]"
     exit 1
 fi
 
@@ -54,7 +70,7 @@ SRC_DIR="$(dirname "$INO_FILE")"
 PARENT_DIR="$(dirname "$SRC_DIR")"
 SKETCH_NAME="$(basename "$INO_FILE" .ino)"
 
-# 2. Stage into a matching folder name so arduino-cli accepts arbitrary .ino filenames
+# 2. Stage into a matching folder name
 STAGE_ROOT="/tmp/arduino_stage"
 STAGE_DIR="${STAGE_ROOT}/${SKETCH_NAME}"
 rm -rf "$STAGE_DIR"
@@ -76,7 +92,7 @@ for hdr in $(grep -oE '#include\s+"[^"]+\.h(pp)?"' "$INO_FILE" | sed -E 's/#incl
     [ -f "$SRC_DIR/${base}.cpp" ] && cp "$SRC_DIR/${base}.cpp" "$STAGE_DIR/"
 done
 
-# Also allow passing extra .c/.cpp files explicitly on the CLI: ./esp32.sh FuzzyEsp.ino extra.c
+# Also allow passing extra .c/.cpp files explicitly on the CLI
 shift || true
 for extra in "$@"; do
     [ -f "$extra" ] && cp "$extra" "$STAGE_DIR/"
@@ -85,21 +101,59 @@ done
 echo "==> Target sketch: $INO_FILE"
 echo "==> Staged folder: $STAGE_DIR"
 
-# 3. Permanent serial port permissions (one-time)
+INC_FLAGS="-I${STAGE_DIR} -I${STAGE_ROOT} -I${REPO_ROOT} -I${PARENT_DIR} -I${SRC_DIR}"
+
+# ============================================================================
+# BRANCH A: Desktop Simulation (--sim / -s / sim)
+# ============================================================================
+if [ "$SIM_MODE" -eq 1 ]; then
+    SIM_BIN="${STAGE_DIR}/${SKETCH_NAME}_sim"
+    echo "==> Compiling desktop simulation (-DSIMULATION)..."
+
+    C_SRCS=("$STAGE_DIR"/*.c)
+    CPP_SRCS=("$STAGE_DIR"/*.cpp)
+    OBJ_FILES=()
+
+    # Compile any .c files with gcc so C-specific code (like airfoil_core.c) compiles cleanly
+    if [ -e "${C_SRCS[0]}" ]; then
+        for cfile in "${C_SRCS[@]}"; do
+            obj="${cfile}.o"
+            gcc -O2 -DSIMULATION $INC_FLAGS -c "$cfile" -o "$obj"
+            OBJ_FILES+=("$obj")
+        done
+    fi
+
+    # Compile any .cpp files with g++
+    if [ -e "${CPP_SRCS[0]}" ]; then
+        for cppfile in "${CPP_SRCS[@]}"; do
+            obj="${cppfile}.o"
+            g++ -O2 -DSIMULATION $INC_FLAGS -c "$cppfile" -o "$obj"
+            OBJ_FILES+=("$obj")
+        done
+    fi
+
+    # Compile .ino as C++, reset language mode with -x none before passing .o files to linker
+    g++ -O2 -DSIMULATION $INC_FLAGS -x c++ "$STAGE_DIR/${SKETCH_NAME}.ino" -x none "${OBJ_FILES[@]}" -lOpenCL -lm -o "$SIM_BIN"
+
+    echo "==> Running desktop simulation:"
+    "$SIM_BIN"
+    exit 0
+fi
+
+# ============================================================================
+# BRANCH B: ESP32 Hardware Build, Flash & Monitor
+# ============================================================================
 if ! groups "$USER" | grep -q "\bdialout\b"; then
     echo "==> Adding $USER to dialout group for serial access..."
     sudo usermod -aG dialout "$USER"
 fi
 
-# 4. Compile staged sketch with include paths for root, parent, and source directories
 echo "==> Compiling for $FQBN..."
-INC_FLAGS="-I${REPO_ROOT} -I${PARENT_DIR} -I${SRC_DIR}"
 arduino-cli compile --fqbn "$FQBN" \
     --build-property "compiler.c.extra_flags=${INC_FLAGS}" \
     --build-property "compiler.cpp.extra_flags=${INC_FLAGS}" \
     "$STAGE_DIR"
 
-# 5. Ensure /dev/ttyUSB* is present before flashing
 echo "==> Verifying /dev/ttyUSB* connection..."
 while ! ls /dev/ttyUSB* >/dev/null 2>&1; do
     attach_esp32 || echo "    (ESP32 1a86:7523 not detected on Windows yet - check USB cable...)"
@@ -110,7 +164,6 @@ PORT=$(ls /dev/ttyUSB* | head -n 1)
 sudo chmod 666 "$PORT"
 echo "==> Connected on $PORT"
 
-# 6. Flash & immediately open raw serial monitor (no DTR/RTS reset hold)
 echo "==> Flashing to $PORT..."
 arduino-cli upload -p "$PORT" --fqbn "$FQBN" "$STAGE_DIR"
 echo "==> Flashed & rebooted! Reading serial output on $PORT at ${BAUD} baud (Ctrl+C to exit):"
